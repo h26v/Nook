@@ -1,0 +1,101 @@
+# Nook back end
+
+Ktor (Kotlin) server for the Nook chat app: phone number accounts, contacts, direct and group chat, read receipts,
+file uploads, call history and a WebSocket for realtime events and call signaling.
+It implements the API contract in [docs/HANDOFF.md](../docs/HANDOFF.md).
+
+## Stack
+
+- Ktor 3 (Netty), kotlinx.serialization
+- PostgreSQL, Exposed (DSL), Flyway migrations (`src/main/resources/db/migration`)
+- BCrypt passwords, JWT access + refresh tokens
+- Ktor WebSockets on `/ws`
+- Files: MinIO / S3 with presigned PUT URLs, or the server's own disk (`STORAGE=local`)
+- Tests: Ktor `testApplication` + Testcontainers PostgreSQL
+
+## Running locally
+
+Requirements: JDK 17 or newer and Docker.
+
+```bash
+docker compose up -d      # PostgreSQL on 5432, MinIO on 9000 (console on 9001)
+./gradlew run             # server on http://localhost:8080, demo data is seeded
+```
+
+- Demo account: `0901 234 567` / `123456`. Every seeded account uses `123456`.
+  To demo "add a user by phone number", look up `0888 999 000`.
+- From the Android emulator the server is `http://10.0.2.2:8080`. On LDPlayer or a real phone, use the computer's LAN IP,
+  or run `adb reverse tcp:8080 tcp:8080` and use `http://localhost:8080`.
+- If port 5432 is taken or reserved (Windows with Hyper-V reserves some ranges), pick another one:
+  `POSTGRES_PORT=15432 docker compose up -d`, then `DATABASE_URL=jdbc:postgresql://localhost:15432/nook ./gradlew run`.
+- To run the server in Docker too: `docker compose --profile server up -d --build`.
+
+## Configuration
+
+All settings are environment variables.
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `PORT` | `8080` | HTTP port |
+| `DATABASE_URL` | `jdbc:postgresql://localhost:5432/nook` | JDBC URL, or a `postgres://user:pass@host/db` URL from a host such as Render |
+| `DATABASE_USER` / `DATABASE_PASSWORD` | `nook` / `nook` | Used with a JDBC URL |
+| `JWT_SECRET` | dev value | Secret for signing tokens. **Set it in production.** |
+| `STORAGE` | `local` | `local` (server disk) or `s3` (MinIO / S3) |
+| `UPLOAD_DIR` | `uploads` | Folder for `STORAGE=local` |
+| `S3_ENDPOINT` | `http://localhost:9000` | Endpoint the server uses to reach MinIO |
+| `S3_PUBLIC_ENDPOINT` | `S3_ENDPOINT` | Endpoint the phone uses; presigned URLs are signed for it |
+| `S3_ACCESS_KEY` / `S3_SECRET_KEY` / `S3_BUCKET` | `nook` / `nook-secret` / `nook` | MinIO credentials and bucket (created on start) |
+| `PUBLIC_BASE_URL` | taken from each request | Base of file URLs with `STORAGE=local` |
+| `SEED_DEMO` | `false` (`true` for `./gradlew run`) | Create the demo accounts if they do not exist |
+
+## Tests
+
+```bash
+./gradlew test
+```
+
+Docker must be running: the tests start a PostgreSQL container once and empty the tables before each test.
+They cover auth, profile, lookup, contacts, direct and group conversations, paging, read receipts,
+uploads, WebSocket push, typing, presence and call signaling with the call history.
+
+## Testing calls without a second phone
+
+`tools/callpeer.py` is a headless second phone. It signs in as another demo user, speaks the `call.*` signaling over `/ws`
+and runs a real WebRTC peer ([aiortc](https://github.com/aiortc/aiortc)) that sends a test tone and moving color bars.
+It prints when the call connects and how many audio and video frames it received from the phone.
+
+```bash
+python -m venv .venv && .venv/Scripts/pip install -r tools/requirements.txt   # macOS/Linux: .venv/bin/pip
+.venv/Scripts/python tools/callpeer.py answer 0912345678 123456 20            # wait for the phone to call, talk 20 s
+.venv/Scripts/python tools/callpeer.py call 0912345678 123456 <conversationId> video 15
+```
+
+## Design notes
+
+- **Phone numbers** are normalized to E.164 with the same rules as `android/.../data/PhoneNumbers.kt`.
+- **Direct chats** have a unique `direct_key` (the two user ids sorted), so `POST /conversations/direct` is idempotent.
+- **Messages** use a growing numeric id for ordering. `clientId` is unique per sender, so retrying a send returns the stored copy.
+- **Read receipts** are a read pointer per member (`message_reads`). A message is `seen` once another member's pointer passes it.
+- **Calls**: the server relays `call.*` frames between the members of the conversation and records
+  `call_logs` (offer, answer, end). `GET /calls` derives incoming / outgoing / missed for the requesting user.
+- **Non-members** get 404 for a conversation, so ids cannot be probed.
+
+### Additions to contract v0
+
+| Method | Path | Purpose |
+|---|---|---|
+| GET | `/health` | Health check for hosting |
+| GET | `/users/known` | Everyone the user shares a conversation with or has as a contact (names for group members) |
+| GET | `/conversations/{id}` | One conversation (used when a message arrives for a conversation the app has not loaded) |
+| POST | `/conversations/{id}/pin` | `{pinned}`: per-member pin |
+| WS | `presence` | `{userId, online}`: pushed to known users when someone connects or disconnects |
+
+Error responses are `{"error": "<code>"}`, for example `invalid_phone`, `phone_taken`, `wrong_credentials`, `too_few_members`.
+
+## Deploying the demo server
+
+`render.yaml` at the repository root is a Render blueprint: a Docker web service plus a free PostgreSQL database,
+with `STORAGE=local` and demo data. In Render, choose **New > Blueprint**, select this repository, and wait for the deploy.
+Then put the URL here and in the app's `NOOK_SERVER_URL` (see `android/README.md`).
+
+Demo URL: _not deployed yet_

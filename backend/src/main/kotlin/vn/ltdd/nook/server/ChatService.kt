@@ -1,0 +1,410 @@
+package vn.ltdd.nook.server
+
+import org.jetbrains.exposed.v1.core.ResultRow
+import org.jetbrains.exposed.v1.core.SortOrder
+import org.jetbrains.exposed.v1.core.and
+import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.greater
+import org.jetbrains.exposed.v1.core.isNull
+import org.jetbrains.exposed.v1.core.lessEq
+import org.jetbrains.exposed.v1.core.inList
+import org.jetbrains.exposed.v1.core.less
+import org.jetbrains.exposed.v1.core.neq
+import org.jetbrains.exposed.v1.jdbc.JdbcTransaction
+import org.jetbrains.exposed.v1.jdbc.insert
+import org.jetbrains.exposed.v1.jdbc.insertIgnore
+import org.jetbrains.exposed.v1.jdbc.select
+import org.jetbrains.exposed.v1.jdbc.selectAll
+import org.jetbrains.exposed.v1.jdbc.update
+import org.jetbrains.exposed.v1.jdbc.upsert
+import java.util.UUID
+
+/**
+ * All database work for users, contacts, conversations, messages and calls.
+ * Routes and the WebSocket hub call this; it never touches HTTP types.
+ *
+ * @param isOnline presence lookup supplied by the WebSocket hub.
+ */
+class ChatService(
+    private val db: Db,
+    private val isOnline: (UUID) -> Boolean = { false },
+    private val now: () -> Long = System::currentTimeMillis,
+) {
+
+    // ---------------------------------------------------------------- users and auth
+
+    suspend fun signUp(name: String, phone: String, password: String): UserDto {
+        val e164 = PhoneNumbers.normalizeVn(phone) ?: throw ApiException(400, "invalid_phone")
+        val cleanName = name.trim()
+        if (cleanName.isEmpty() || cleanName.length > 80) throw ApiException(400, "invalid_name")
+        if (password.length < 6) throw ApiException(400, "weak_password")
+        val hash = Passwords.hash(password)
+        return db.query {
+            if (Users.selectAll().where { Users.phone eq e164 }.any()) throw ApiException(409, "phone_taken")
+            val id = UUID.randomUUID()
+            Users.insert {
+                it[Users.id] = id
+                it[Users.name] = cleanName
+                it[Users.phone] = e164
+                it[Users.passwordHash] = hash
+                it[Users.bio] = ""
+                it[Users.createdAt] = now()
+            }
+            userById(id)!!
+        }
+    }
+
+    suspend fun signIn(phone: String, password: String): UserDto {
+        val e164 = PhoneNumbers.normalizeVn(phone) ?: throw ApiException(400, "invalid_phone")
+        val row = db.query { Users.selectAll().where { Users.phone eq e164 }.singleOrNull() }
+        if (row == null || !Passwords.verify(password, row[Users.passwordHash])) throw ApiException(401, "wrong_credentials")
+        return row.toUser()
+    }
+
+    suspend fun user(id: UUID): UserDto = db.query { userById(id) } ?: throw ApiException(404, "not_found")
+
+    suspend fun updateProfile(id: UUID, name: String?, bio: String?): UserDto = db.query {
+        val cleanName = name?.trim()
+        if (cleanName != null && (cleanName.isEmpty() || cleanName.length > 80)) throw ApiException(400, "invalid_name")
+        val cleanBio = bio?.trim()?.take(160)
+        Users.update({ Users.id eq id }) { row ->
+            cleanName?.let { row[Users.name] = it }
+            cleanBio?.let { row[Users.bio] = it }
+        }
+        userById(id) ?: throw ApiException(404, "not_found")
+    }
+
+    suspend fun lookup(phone: String): UserDto {
+        val e164 = PhoneNumbers.normalizeVn(phone) ?: throw ApiException(400, "invalid_phone")
+        return db.query { Users.selectAll().where { Users.phone eq e164 }.singleOrNull()?.toUser() } ?: throw ApiException(404, "not_found")
+    }
+
+    suspend fun contacts(owner: UUID): List<UserDto> = db.query {
+        val ids = Contacts.select(Contacts.contactId).where { Contacts.ownerId eq owner }.map { it[Contacts.contactId] }
+        if (ids.isEmpty()) emptyList() else Users.selectAll().where { Users.id inList ids }.orderBy(Users.name).map { it.toUser() }
+    }
+
+    suspend fun addContact(owner: UUID, contact: UUID) = db.query {
+        if (owner == contact) throw ApiException(400, "cannot_add_self")
+        if (userById(contact) == null) throw ApiException(404, "not_found")
+        addContactEdge(owner, contact)
+    }
+
+    /** Users that [userId] shares a conversation with, so the app can show names and avatars of group members. */
+    suspend fun knownUsers(userId: UUID): List<UserDto> = db.query {
+        val convIds = memberConversationIds(userId)
+        val memberIds = if (convIds.isEmpty()) emptyList() else
+            ConversationMembers.select(ConversationMembers.userId).where { ConversationMembers.conversationId inList convIds }.map { it[ConversationMembers.userId] }
+        val contactIds = Contacts.select(Contacts.contactId).where { Contacts.ownerId eq userId }.map { it[Contacts.contactId] }
+        val all = (memberIds + contactIds + userId).distinct()
+        Users.selectAll().where { Users.id inList all }.map { it.toUser() }
+    }
+
+    // ---------------------------------------------------------------- conversations
+
+    suspend fun conversations(userId: UUID): List<ConversationDto> = db.query {
+        memberConversationIds(userId).map { conversationFor(it, userId) }
+            .sortedByDescending { it.lastMessage?.sentAt ?: Long.MAX_VALUE }
+    }
+
+    suspend fun conversation(id: UUID, userId: UUID): ConversationDto = db.query {
+        requireMember(id, userId)
+        conversationFor(id, userId)
+    }
+
+    /** Idempotent: returns the existing direct chat between the two users, or creates it. */
+    suspend fun openDirect(me: UUID, other: UUID): ConversationDto = db.query {
+        if (me == other) throw ApiException(400, "cannot_chat_with_self")
+        if (userById(other) == null) throw ApiException(404, "not_found")
+        val key = listOf(me.toString(), other.toString()).sorted().joinToString(":")
+        val existing = Conversations.select(Conversations.id).where { Conversations.directKey eq key }.singleOrNull()?.get(Conversations.id)
+        val id = existing ?: UUID.randomUUID().also { id ->
+            Conversations.insert {
+                it[Conversations.id] = id
+                it[isGroup] = false
+                it[title] = ""
+                it[directKey] = key
+                it[createdBy] = me
+                it[createdAt] = now()
+            }
+            addMembers(id, listOf(me, other))
+        }
+        // Starting a chat with someone also saves them as a contact.
+        addContactEdge(me, other)
+        conversationFor(id, me)
+    }
+
+    suspend fun createGroup(me: UUID, title: String, memberIds: List<UUID>): ConversationDto = db.query {
+        val cleanTitle = title.trim()
+        if (cleanTitle.isEmpty() || cleanTitle.length > 48) throw ApiException(400, "invalid_title")
+        val others = memberIds.distinct().filter { it != me }
+        if (others.size < 2) throw ApiException(400, "too_few_members")
+        val found = Users.select(Users.id).where { Users.id inList others }.count()
+        if (found != others.size.toLong()) throw ApiException(404, "member_not_found")
+        val id = UUID.randomUUID()
+        Conversations.insert {
+            it[Conversations.id] = id
+            it[isGroup] = true
+            it[Conversations.title] = cleanTitle
+            it[directKey] = null
+            it[createdBy] = me
+            it[createdAt] = now()
+        }
+        addMembers(id, listOf(me) + others)
+        conversationFor(id, me)
+    }
+
+    suspend fun setPinned(conversationId: UUID, userId: UUID, pinned: Boolean) = db.query {
+        requireMember(conversationId, userId)
+        ConversationMembers.update({ (ConversationMembers.conversationId eq conversationId) and (ConversationMembers.userId eq userId) }) {
+            it[ConversationMembers.pinned] = pinned
+        }
+    }
+
+    suspend fun memberIds(conversationId: UUID): List<UUID> = db.query { membersOf(conversationId) }
+
+    // ---------------------------------------------------------------- messages
+
+    /** Paged history, newest last. [before] is an exclusive upper bound on `sentAt`. */
+    suspend fun messages(conversationId: UUID, userId: UUID, before: Long?, limit: Int): List<MessageDto> = db.query {
+        requireMember(conversationId, userId)
+        val reads = readPointers(conversationId)
+        Messages.selectAll()
+            .where { if (before != null) (Messages.conversationId eq conversationId) and (Messages.sentAt less before) else Messages.conversationId eq conversationId }
+            .orderBy(Messages.id, SortOrder.DESC)
+            .limit(limit.coerceIn(1, 200))
+            .map { it.toMessage(reads) }
+            .reversed()
+    }
+
+    /**
+     * Stores a message. Sending the same [clientId] twice (a retry after a timeout) returns the first copy.
+     * @return the message and whether it was newly created (only new messages are pushed to members).
+     */
+    suspend fun send(conversationId: UUID, senderId: UUID, clientId: String, body: MessageBodyDto): Pair<MessageDto, Boolean> = db.query {
+        requireMember(conversationId, senderId)
+        if (clientId.isBlank() || clientId.length > 64) throw ApiException(400, "invalid_client_id")
+        validate(body)
+        val reads = readPointers(conversationId)
+        Messages.selectAll().where { (Messages.senderId eq senderId) and (Messages.clientId eq clientId) }.singleOrNull()?.let {
+            return@query it.toMessage(reads) to false
+        }
+        val id = Messages.insert { row ->
+            row[Messages.clientId] = clientId
+            row[Messages.conversationId] = conversationId
+            row[Messages.senderId] = senderId
+            row[sentAt] = now()
+            when (body) {
+                is MessageBodyDto.Text -> {
+                    row[type] = "text"
+                    row[text] = body.text
+                }
+                is MessageBodyDto.Photo -> {
+                    row[type] = "photo"
+                    row[attachmentUrl] = body.url
+                    row[width] = body.width
+                    row[height] = body.height
+                    row[text] = body.caption
+                }
+                is MessageBodyDto.File -> {
+                    row[type] = "file"
+                    row[attachmentUrl] = body.url
+                    row[fileName] = body.fileName
+                    row[sizeBytes] = body.sizeBytes
+                }
+                is MessageBodyDto.Voice -> {
+                    row[type] = "voice"
+                    row[attachmentUrl] = body.url
+                    row[seconds] = body.seconds
+                }
+            }
+        }[Messages.id]
+        // The sender has obviously read their own message.
+        markReadInternal(conversationId, senderId, id)
+        Messages.selectAll().where { Messages.id eq id }.single().toMessage(readPointers(conversationId)) to true
+    }
+
+    /**
+     * Moves the reader's pointer forward (never backward).
+     * @return messages from other senders that just became "seen", so their senders can be told.
+     */
+    suspend fun markRead(conversationId: UUID, userId: UUID, upToMessageId: Long): List<MessageDto> = db.query {
+        requireMember(conversationId, userId)
+        val previous = MessageReads.select(MessageReads.upToMessageId)
+            .where { (MessageReads.conversationId eq conversationId) and (MessageReads.userId eq userId) }
+            .singleOrNull()?.get(MessageReads.upToMessageId) ?: 0L
+        val latest = Messages.select(Messages.id).where { Messages.conversationId eq conversationId }
+            .orderBy(Messages.id, SortOrder.DESC).limit(1).singleOrNull()?.get(Messages.id) ?: 0L
+        val target = minOf(upToMessageId, latest)
+        if (target <= previous) return@query emptyList()
+        markReadInternal(conversationId, userId, target)
+        val reads = readPointers(conversationId)
+        Messages.selectAll()
+            .where { (Messages.conversationId eq conversationId) and (Messages.id greater previous) and (Messages.id lessEq target) and (Messages.senderId neq userId) }
+            .map { it.toMessage(reads) }
+    }
+
+    private fun validate(body: MessageBodyDto) {
+        when (body) {
+            is MessageBodyDto.Text -> if (body.text.isBlank() || body.text.length > 4000) throw ApiException(400, "invalid_text")
+            is MessageBodyDto.Photo -> if (body.url.isBlank() || body.width <= 0 || body.height <= 0) throw ApiException(400, "invalid_photo")
+            is MessageBodyDto.File -> if (body.url.isBlank() || body.fileName.isBlank() || body.sizeBytes < 0) throw ApiException(400, "invalid_file")
+            is MessageBodyDto.Voice -> if (body.url.isBlank() || body.seconds < 0) throw ApiException(400, "invalid_voice")
+        }
+    }
+
+    // ---------------------------------------------------------------- calls
+
+    /** Records a call when the caller sends `call.offer`. */
+    suspend fun startCall(callId: String, conversationId: UUID, callerId: UUID, video: Boolean) = db.query {
+        requireMember(conversationId, callerId)
+        CallLogs.insertIgnore {
+            it[id] = callId
+            it[CallLogs.conversationId] = conversationId
+            it[CallLogs.callerId] = callerId
+            it[CallLogs.video] = video
+            it[startedAt] = now()
+        }
+    }
+
+    suspend fun answerCall(callId: String) = db.query {
+        CallLogs.update({ (CallLogs.id eq callId) and CallLogs.answeredAt.isNull() }) { it[answeredAt] = now() }
+    }
+
+    suspend fun endCall(callId: String) = db.query {
+        CallLogs.update({ (CallLogs.id eq callId) and CallLogs.endedAt.isNull() }) { it[endedAt] = now() }
+    }
+
+    /** Conversation and participants of a call, used to relay signaling to the right people. */
+    suspend fun callConversation(callId: String): UUID? = db.query {
+        CallLogs.select(CallLogs.conversationId).where { CallLogs.id eq callId }.singleOrNull()?.get(CallLogs.conversationId)
+    }
+
+    suspend fun callLogs(userId: UUID): List<CallLogDto> = db.query {
+        val convIds = memberConversationIds(userId)
+        if (convIds.isEmpty()) return@query emptyList()
+        CallLogs.selectAll().where { CallLogs.conversationId inList convIds }
+            .orderBy(CallLogs.startedAt, SortOrder.DESC)
+            .limit(100)
+            .map { row ->
+                val answered = row[CallLogs.answeredAt]
+                val ended = row[CallLogs.endedAt]
+                val direction = when {
+                    row[CallLogs.callerId] == userId -> "outgoing"
+                    answered != null -> "incoming"
+                    else -> "missed"
+                }
+                val duration = if (answered != null && ended != null) ((ended - answered) / 1000).toInt() else 0
+                CallLogDto(row[CallLogs.id], row[CallLogs.conversationId].toString(), direction, row[CallLogs.video], row[CallLogs.startedAt], duration)
+            }
+    }
+
+    // ---------------------------------------------------------------- helpers (inside a transaction)
+
+    private fun JdbcTransaction.userById(id: UUID): UserDto? = Users.selectAll().where { Users.id eq id }.singleOrNull()?.toUser()
+
+    private fun ResultRow.toUser() = UserDto(
+        id = this[Users.id].toString(),
+        name = this[Users.name],
+        phone = this[Users.phone],
+        bio = this[Users.bio],
+        avatarUrl = this[Users.avatarUrl],
+        online = isOnline(this[Users.id]),
+    )
+
+    private fun JdbcTransaction.addContactEdge(owner: UUID, contact: UUID) {
+        Contacts.insertIgnore {
+            it[ownerId] = owner
+            it[contactId] = contact
+            it[createdAt] = now()
+        }
+    }
+
+    private fun JdbcTransaction.addMembers(conversationId: UUID, ids: List<UUID>) {
+        ids.forEach { uid ->
+            ConversationMembers.insert {
+                it[ConversationMembers.conversationId] = conversationId
+                it[userId] = uid
+                it[pinned] = false
+                it[joinedAt] = now()
+            }
+        }
+    }
+
+    private fun JdbcTransaction.memberConversationIds(userId: UUID): List<UUID> =
+        ConversationMembers.select(ConversationMembers.conversationId).where { ConversationMembers.userId eq userId }.map { it[ConversationMembers.conversationId] }
+
+    private fun JdbcTransaction.membersOf(conversationId: UUID): List<UUID> =
+        ConversationMembers.select(ConversationMembers.userId)
+            .where { ConversationMembers.conversationId eq conversationId }
+            .orderBy(ConversationMembers.joinedAt)
+            .map { it[ConversationMembers.userId] }
+
+    private fun JdbcTransaction.requireMember(conversationId: UUID, userId: UUID) {
+        val isMember = ConversationMembers.selectAll()
+            .where { (ConversationMembers.conversationId eq conversationId) and (ConversationMembers.userId eq userId) }
+            .any()
+        // 404 rather than 403, so non-members cannot probe which conversation ids exist.
+        if (!isMember) throw ApiException(404, "not_found")
+    }
+
+    private fun JdbcTransaction.readPointers(conversationId: UUID): Map<UUID, Long> =
+        MessageReads.selectAll().where { MessageReads.conversationId eq conversationId }
+            .associate { it[MessageReads.userId] to it[MessageReads.upToMessageId] }
+
+    private fun JdbcTransaction.markReadInternal(conversationId: UUID, userId: UUID, upTo: Long) {
+        MessageReads.upsert {
+            it[MessageReads.conversationId] = conversationId
+            it[MessageReads.userId] = userId
+            it[upToMessageId] = upTo
+            it[readAt] = now()
+        }
+    }
+
+    private fun JdbcTransaction.conversationFor(id: UUID, userId: UUID): ConversationDto {
+        val conv = Conversations.selectAll().where { Conversations.id eq id }.single()
+        val members = membersOf(id)
+        val pinned = ConversationMembers.select(ConversationMembers.pinned)
+            .where { (ConversationMembers.conversationId eq id) and (ConversationMembers.userId eq userId) }
+            .single()[ConversationMembers.pinned]
+        val reads = readPointers(id)
+        val myPointer = reads[userId] ?: 0L
+        val unread = Messages.selectAll()
+            .where { (Messages.conversationId eq id) and (Messages.id greater myPointer) and (Messages.senderId neq userId) }
+            .count().toInt()
+        val last = Messages.selectAll().where { Messages.conversationId eq id }
+            .orderBy(Messages.id, SortOrder.DESC).limit(1).singleOrNull()?.toMessage(reads)
+        return ConversationDto(
+            id = id.toString(),
+            isGroup = conv[Conversations.isGroup],
+            title = conv[Conversations.title],
+            memberIds = members.map(UUID::toString),
+            pinned = pinned,
+            unread = unread,
+            lastMessage = last,
+        )
+    }
+
+    /** "seen" once any member other than the sender has read up to this message. */
+    private fun ResultRow.toMessage(reads: Map<UUID, Long>): MessageDto {
+        val id = this[Messages.id]
+        val sender = this[Messages.senderId]
+        val seen = reads.any { (reader, upTo) -> reader != sender && upTo >= id }
+        val url = this[Messages.attachmentUrl].orEmpty()
+        val body = when (this[Messages.type]) {
+            "photo" -> MessageBodyDto.Photo(url, this[Messages.width] ?: 1, this[Messages.height] ?: 1, this[Messages.text].orEmpty())
+            "file" -> MessageBodyDto.File(url, this[Messages.fileName].orEmpty(), this[Messages.sizeBytes] ?: 0)
+            "voice" -> MessageBodyDto.Voice(url, this[Messages.seconds] ?: 0)
+            else -> MessageBodyDto.Text(this[Messages.text].orEmpty())
+        }
+        return MessageDto(
+            id = id.toString(),
+            clientId = this[Messages.clientId],
+            conversationId = this[Messages.conversationId].toString(),
+            senderId = sender.toString(),
+            sentAt = this[Messages.sentAt],
+            status = if (seen) "seen" else "sent",
+            body = body,
+        )
+    }
+}

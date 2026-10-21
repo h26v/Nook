@@ -1,0 +1,174 @@
+package vn.ltdd.nook.server
+
+import io.ktor.http.HttpStatusCode
+import io.ktor.server.application.ApplicationCall
+import io.ktor.server.auth.authenticate
+import io.ktor.server.auth.jwt.JWTPrincipal
+import io.ktor.server.auth.principal
+import io.ktor.server.plugins.origin
+import io.ktor.server.request.receive
+import io.ktor.server.request.receiveStream
+import io.ktor.server.response.respond
+import io.ktor.server.response.respondFile
+import io.ktor.server.routing.Route
+import io.ktor.server.routing.get
+import io.ktor.server.routing.patch
+import io.ktor.server.routing.post
+import io.ktor.server.routing.put
+import io.ktor.server.routing.route
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.util.UUID
+
+/** REST endpoints from the API contract in docs/HANDOFF.md. */
+fun Route.apiRoutes(config: AppConfig, service: ChatService, tokens: Tokens, realtime: Realtime, storage: FileStorage) {
+    get("/health") { call.respond(mapOf("status" to "ok")) }
+
+    route("/auth") {
+        post("/signup") {
+            val req = call.receive<SignUpRequest>()
+            val user = service.signUp(req.name, req.phone, req.password)
+            call.respond(HttpStatusCode.Created, authResponse(tokens, user))
+        }
+        post("/signin") {
+            val req = call.receive<SignInRequest>()
+            call.respond(authResponse(tokens, service.signIn(req.phone, req.password)))
+        }
+        post("/refresh") {
+            val req = call.receive<RefreshRequest>()
+            val userId = tokens.verifyRefresh(req.refreshToken) ?: throw ApiException(401, "invalid_refresh_token")
+            service.user(userId) // The account must still exist.
+            val (access, refresh) = tokens.issue(userId)
+            call.respond(TokenPair(access, refresh))
+        }
+    }
+
+    authenticate("jwt") {
+        get("/me") { call.respond(service.user(call.userId())) }
+        patch("/me") {
+            val req = call.receive<UpdateProfileRequest>()
+            call.respond(service.updateProfile(call.userId(), req.name, req.bio))
+        }
+
+        get("/users/lookup") {
+            val phone = call.request.queryParameters["phone"] ?: throw ApiException(400, "invalid_phone")
+            call.respond(service.lookup(phone))
+        }
+        // Not in contract v0: everyone the user shares a conversation with, so group members have names.
+        get("/users/known") { call.respond(service.knownUsers(call.userId())) }
+
+        get("/contacts") { call.respond(service.contacts(call.userId())) }
+        post("/contacts") {
+            val req = call.receive<AddContactRequest>()
+            service.addContact(call.userId(), req.userId.toUuid())
+            call.respond(HttpStatusCode.NoContent)
+        }
+
+        route("/conversations") {
+            get { call.respond(service.conversations(call.userId())) }
+            post("/direct") {
+                val req = call.receive<DirectRequest>()
+                call.respond(service.openDirect(call.userId(), req.userId.toUuid()))
+            }
+            post("/group") {
+                val req = call.receive<GroupRequest>()
+                call.respond(service.createGroup(call.userId(), req.title, req.memberIds.map { it.toUuid() }))
+            }
+            get("/{id}") { call.respond(service.conversation(call.conversationId(), call.userId())) }
+            get("/{id}/messages") {
+                val before = call.request.queryParameters["before"]?.toLongOrNull()
+                val limit = call.request.queryParameters["limit"]?.toIntOrNull() ?: 50
+                call.respond(service.messages(call.conversationId(), call.userId(), before, limit))
+            }
+            post("/{id}/messages") {
+                val req = call.receive<SendMessageRequest>()
+                val (message, created) = service.send(call.conversationId(), call.userId(), req.clientId, req.body)
+                if (created) realtime.messageCreated(message)
+                call.respond(message)
+            }
+            post("/{id}/read") {
+                val req = call.receive<ReadRequest>()
+                val upTo = req.upToMessageId.toLongOrNull() ?: throw ApiException(400, "invalid_message_id")
+                realtime.messagesSeen(service.markRead(call.conversationId(), call.userId(), upTo))
+                call.respond(HttpStatusCode.NoContent)
+            }
+            // Not in contract v0: pinning is per member.
+            post("/{id}/pin") {
+                val req = call.receive<PinRequest>()
+                service.setPinned(call.conversationId(), call.userId(), req.pinned)
+                call.respond(HttpStatusCode.NoContent)
+            }
+        }
+
+        post("/uploads") {
+            val req = call.receive<UploadRequest>()
+            if (req.sizeBytes <= 0 || req.sizeBytes > config.maxUploadBytes) throw ApiException(413, "file_too_large")
+            if (req.fileName.isBlank()) throw ApiException(400, "invalid_file_name")
+            val target = storage.createUpload(call.userId(), req.fileName, req.mimeType, config.publicBaseUrl ?: call.baseUrl())
+            call.respond(UploadResponse(target.uploadUrl, target.fileUrl))
+        }
+
+        get("/calls") { call.respond(service.callLogs(call.userId())) }
+    }
+
+    if (storage is LocalFileStorage) localFileRoutes(storage, config.maxUploadBytes)
+}
+
+/** Upload and download endpoints used when files are stored on the server's disk. */
+private fun Route.localFileRoutes(storage: LocalFileStorage, maxBytes: Long) {
+    put("/files/{key...}") {
+        val key = call.objectKey()
+        val expires = call.request.queryParameters["expires"]?.toLongOrNull() ?: throw ApiException(403, "invalid_signature")
+        val sig = call.request.queryParameters["sig"] ?: throw ApiException(403, "invalid_signature")
+        if (!storage.verify(key, expires, sig)) throw ApiException(403, "invalid_signature")
+        val file = storage.fileFor(key) ?: throw ApiException(400, "invalid_key")
+        val declared = call.request.headers["Content-Length"]?.toLongOrNull()
+        if (declared != null && declared > maxBytes) throw ApiException(413, "file_too_large")
+        withContext(Dispatchers.IO) {
+            file.parentFile.mkdirs()
+            val tooLarge = call.receiveStream().use { input ->
+                file.outputStream().use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        total += n
+                        if (total > maxBytes) return@use true
+                        output.write(buffer, 0, n)
+                    }
+                    false
+                }
+            }
+            if (tooLarge) {
+                file.delete()
+                throw ApiException(413, "file_too_large")
+            }
+        }
+        call.respond(HttpStatusCode.OK)
+    }
+    get("/files/{key...}") {
+        val file = storage.fileFor(call.objectKey())?.takeIf { it.isFile } ?: throw ApiException(404, "not_found")
+        call.respondFile(file)
+    }
+}
+
+private fun authResponse(tokens: Tokens, user: UserDto): AuthResponse {
+    val (access, refresh) = tokens.issue(UUID.fromString(user.id))
+    return AuthResponse(access, refresh, user)
+}
+
+private fun ApplicationCall.userId(): UUID =
+    principal<JWTPrincipal>()?.subject?.let(UUID::fromString) ?: throw ApiException(401, "unauthorized")
+
+private fun ApplicationCall.conversationId(): UUID = parameters["id"]?.toUuid() ?: throw ApiException(404, "not_found")
+
+private fun ApplicationCall.objectKey(): String = parameters.getAll("key")?.joinToString("/").orEmpty()
+
+private fun ApplicationCall.baseUrl(): String {
+    val o = request.origin
+    val defaultPort = (o.scheme == "http" && o.serverPort == 80) || (o.scheme == "https" && o.serverPort == 443)
+    return if (defaultPort) "${o.scheme}://${o.serverHost}" else "${o.scheme}://${o.serverHost}:${o.serverPort}"
+}
+
+private fun String.toUuid(): UUID = runCatching { UUID.fromString(this) }.getOrElse { throw ApiException(404, "not_found") }
