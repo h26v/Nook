@@ -1,0 +1,4 @@
+aiortc
+websockets
+requests
+numpy
