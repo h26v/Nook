@@ -1,7 +1,22 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
+    id("org.jetbrains.kotlin.plugin.serialization")
 }
+
+// Back end selection. Set in gradle.properties, local.properties or with -P:
+//   nook.backend=fake       in-memory demo data, works offline (default)
+//   nook.backend=remote     REST + WebSocket server at nook.serverUrl
+val localProps = Properties().apply {
+    rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) }
+}
+fun nookProp(name: String, default: String): String =
+    (project.findProperty(name) as String?) ?: localProps.getProperty(name) ?: default
+
+val nookBackend = nookProp("nook.backend", "fake")
+val nookServerUrl = nookProp("nook.serverUrl", "http://10.0.2.2:8080")
 
 android {
     namespace = "vn.ltdd.nook"
@@ -13,6 +28,9 @@ android {
         targetSdk = 36
         versionCode = 1
         versionName = "0.1.0"
+
+        buildConfigField("boolean", "USE_FAKE_BACKEND", (nookBackend != "remote").toString())
+        buildConfigField("String", "SERVER_URL", "\"$nookServerUrl\"")
     }
 
     buildTypes {
@@ -29,6 +47,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 
     // Multi-language: AGP generates locales_config from the values-xx directories.
@@ -51,6 +70,22 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.10.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.10.0")
 
+    // Networking: REST with Retrofit, realtime with an OkHttp WebSocket.
+    implementation("com.squareup.okhttp3:okhttp:5.1.0")
+    implementation("com.squareup.retrofit2:retrofit:3.0.0")
+    implementation("com.squareup.retrofit2:converter-kotlinx-serialization:3.0.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.9.0")
+    implementation("androidx.datastore:datastore-preferences:1.1.7")
+
+    // Media: Coil for images, Media3 ExoPlayer for voice notes.
+    implementation("io.coil-kt.coil3:coil-compose:3.3.0")
+    implementation("io.coil-kt.coil3:coil-network-okhttp:3.3.0")
+    implementation("androidx.media3:media3-exoplayer:1.8.0")
+
+    // Calls.
+    implementation("io.getstream:stream-webrtc-android:1.3.9")
+
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
+    testImplementation("com.squareup.okhttp3:mockwebserver3:5.1.0")
 }

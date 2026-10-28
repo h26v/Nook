@@ -131,4 +131,6 @@
     <string name="invite_cta">Mời bạn bè</string>
     <string name="invite_message">Vào Nook nhắn tin với mình nhé, êm lắm.</string>
     <string name="coming_soon">Có khi kết nối máy chủ</string>
+    <string name="error_network">Không kết nối được máy chủ. Kiểm tra mạng nhé.</string>
+    <string name="not_sent">Chưa gửi được</string>
 </resources>

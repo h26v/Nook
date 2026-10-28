@@ -139,10 +139,12 @@ class ViewModelsTest {
         backgroundScope.launch { vm.state.collect {} }
         vm.onGroupName("Nhom 7")
         vm.toggle("u1")
-        assertNull(vm.createGroup())
+        var created: String? = null
+        assertFalse(vm.createGroup { created = it })
         vm.toggle("u2")
         assertTrue(vm.state.value.canCreateGroup)
-        assertNotNull(vm.createGroup())
+        assertTrue(vm.createGroup { created = it })
+        assertNotNull(created)
         assertEquals("", vm.state.value.groupName)
     }
 

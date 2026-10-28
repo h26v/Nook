@@ -1,6 +1,7 @@
 package vn.ltdd.nook.data
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 
 sealed interface AuthResult {
@@ -8,11 +9,18 @@ sealed interface AuthResult {
     data object InvalidPhone : AuthResult
     data object WrongCredentials : AuthResult
     data object PhoneTaken : AuthResult
+    /** The server could not be reached. */
+    data object NetworkError : AuthResult
 }
 
 /**
- * Contract between the UI and the data layer. The current implementation is the in-memory [FakeChatRepository];
- * a back end only needs another implementation backed by REST + WebSocket, with no UI changes.
+ * Contract between the UI and the data layer. Implementations:
+ * - [FakeChatRepository]: in-memory demo data, works offline and in unit tests.
+ * - [vn.ltdd.nook.data.remote.RemoteChatRepository]: REST + WebSocket against the Ktor back end.
+ *
+ * `NookApplication` picks one with the `USE_FAKE_BACKEND` build flag; screens never know which.
+ * Methods that need the server's answer are `suspend`; fire-and-forget actions update local state
+ * at once and sync in the background.
  */
 interface ChatRepository {
     val currentUser: StateFlow<User?>
@@ -28,17 +36,38 @@ interface ChatRepository {
     fun signOut()
 
     suspend fun send(conversationId: String, body: MessageBody)
+
+    /** Uploads [attachment] and sends it. The message shows at once with the local copy while uploading. */
+    suspend fun sendAttachment(conversationId: String, attachment: Attachment)
+
+    /** Tells the other members that the current user is typing. Implementations may throttle. */
+    fun notifyTyping(conversationId: String)
+
     fun markRead(conversationId: String)
     fun togglePin(conversationId: String)
 
-    /** Finds an account by phone number (already normalized to E.164). */
-    fun findByPhone(e164: String): User?
+    /**
+     * Finds an account by phone number (already normalized to E.164).
+     * @return null if nobody has that number.
+     * @throws java.io.IOException if the server cannot be reached.
+     */
+    suspend fun findByPhone(e164: String): User?
     fun addContact(userId: String)
 
     /** Returns the id of the direct conversation with [userId], creating it if needed. */
-    fun openDirect(userId: String): String
-    fun createGroup(title: String, memberIds: List<String>): String
+    suspend fun openDirect(userId: String): String
+    suspend fun createGroup(title: String, memberIds: List<String>): String
 
     fun updateProfile(name: String, bio: String)
+
+    /** Records a finished call. The remote back end records calls itself from signaling, so it only refreshes. */
     fun logCall(conversationId: String, video: Boolean, durationSec: Int)
+
+    /** Incoming call signaling (`call.*` events). Empty for back ends without real calls. */
+    val callSignals: SharedFlow<CallSignal>
+
+    fun sendCallSignal(signal: CallSignal)
+
+    /** True when calls connect for real (WebRTC over the back end's signaling); false means simulated calls. */
+    val supportsRealCalls: Boolean
 }

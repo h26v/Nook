@@ -3,16 +3,19 @@ package vn.ltdd.nook.data
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
- * In-memory mock data source used to build and demo the UI before the back end exists.
- * Simulates typing indicators and auto-replies so the chat screen feels alive.
+ * In-memory mock data source, used for offline demos and unit tests (`nook.backend=fake`).
+ * Simulates typing indicators and auto-replies so the chat screen feels alive. Calls are simulated too.
  *
  * @param scope scope for simulated work (auto-replies, message status changes).
  * @param simulateReplies disabled in unit tests so results do not depend on timing.
@@ -153,6 +156,19 @@ class FakeChatRepository(
         _currentUser.value = null
     }
 
+    override suspend fun sendAttachment(conversationId: String, attachment: Attachment) {
+        // Nothing to upload: the local copy is shown directly.
+        send(conversationId, attachment.toBody(attachment.localUri))
+    }
+
+    override fun notifyTyping(conversationId: String) = Unit
+
+    override val callSignals: SharedFlow<CallSignal> = MutableSharedFlow<CallSignal>().asSharedFlow()
+
+    override fun sendCallSignal(signal: CallSignal) = Unit
+
+    override val supportsRealCalls: Boolean = false
+
     override suspend fun send(conversationId: String, body: MessageBody) {
         val meId = _currentUser.value?.id ?: me.id
         val message = Message(nextId("m"), conversationId, meId, body, now(), MessageStatus.Sending)
@@ -213,14 +229,14 @@ class FakeChatRepository(
 
     override fun togglePin(conversationId: String) = updateConversation(conversationId) { it.copy(pinned = !it.pinned) }
 
-    override fun findByPhone(e164: String): User? =
+    override suspend fun findByPhone(e164: String): User? =
         _users.value.values.firstOrNull { it.phone == e164 && it.id != _currentUser.value?.id }
 
     override fun addContact(userId: String) {
         _contactIds.update { it + userId }
     }
 
-    override fun openDirect(userId: String): String {
+    override suspend fun openDirect(userId: String): String {
         _conversations.value.firstOrNull { !it.isGroup && userId in it.memberIds }?.let { return it.id }
         val user = _users.value[userId]
         val conv = Conversation(nextId("c"), listOf("me", userId), isGroup = false, hue = user?.hue ?: 20f)
@@ -229,7 +245,7 @@ class FakeChatRepository(
         return conv.id
     }
 
-    override fun createGroup(title: String, memberIds: List<String>): String {
+    override suspend fun createGroup(title: String, memberIds: List<String>): String {
         val conv = Conversation(
             id = nextId("c"),
             memberIds = listOf("me") + memberIds.distinct().filter { it != "me" },

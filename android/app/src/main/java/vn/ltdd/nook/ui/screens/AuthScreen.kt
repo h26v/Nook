@@ -104,6 +104,7 @@ class AuthViewModel(private val repository: ChatRepository, signUp: Boolean) : V
                 AuthResult.InvalidPhone -> R.string.error_phone_invalid
                 AuthResult.WrongCredentials -> R.string.error_wrong_credentials
                 AuthResult.PhoneTaken -> R.string.error_phone_taken
+                AuthResult.NetworkError -> R.string.error_network
             }
             _state.update { it.copy(loading = false, formError = error) }
         }

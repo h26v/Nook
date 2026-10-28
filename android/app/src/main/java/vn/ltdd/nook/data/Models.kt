@@ -9,6 +9,7 @@ data class User(
     /** Hue (0..360) used to generate avatar colors when there is no profile photo. */
     val hue: Float,
     val online: Boolean = false,
+    val avatarUrl: String? = null,
 ) {
     val initials: String
         get() = name.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
@@ -19,14 +20,47 @@ data class User(
     val shortName: String get() = name.trim().split(Regex("\\s+")).last()
 }
 
+/**
+ * Message content. Attachments carry a [url] once they are uploaded (or a local content:// uri in the fake
+ * back end); without one the UI draws a generated placeholder, which is how the seeded demo data looks.
+ */
 sealed interface MessageBody {
     data class Text(val text: String) : MessageBody
-    data class Photo(val hue: Float, val aspect: Float = 1.25f, val caption: String = "") : MessageBody
-    data class FileDoc(val fileName: String, val sizeBytes: Long) : MessageBody
-    data class Voice(val seconds: Int) : MessageBody
+    data class Photo(val hue: Float, val aspect: Float = 1.25f, val caption: String = "", val url: String? = null) : MessageBody
+    data class FileDoc(val fileName: String, val sizeBytes: Long, val url: String? = null) : MessageBody
+    data class Voice(val seconds: Int, val url: String? = null) : MessageBody
 }
 
-enum class MessageStatus { Sending, Sent, Seen }
+/** [Failed] means the server never got the message (no network, upload error). */
+enum class MessageStatus { Sending, Sent, Seen, Failed }
+
+/** A file picked or recorded on the device, waiting to be uploaded and sent. */
+data class Attachment(
+    val kind: Kind,
+    val fileName: String,
+    val mimeType: String,
+    val sizeBytes: Long,
+    /** content:// or file:// uri of the local copy, shown while uploading. */
+    val localUri: String,
+    val width: Int = 0,
+    val height: Int = 0,
+    val seconds: Int = 0,
+    /** Reads the bytes to upload. */
+    val read: suspend () -> ByteArray,
+) {
+    enum class Kind { Photo, File, Voice }
+
+    /** The body shown for this attachment, pointing at [url] (local or uploaded). */
+    fun toBody(url: String): MessageBody = when (kind) {
+        Kind.Photo -> MessageBody.Photo(
+            hue = (fileName.hashCode() and 0x7fffffff) % 360f,
+            aspect = if (width > 0 && height > 0) width.toFloat() / height else 1.25f,
+            url = url,
+        )
+        Kind.File -> MessageBody.FileDoc(fileName, sizeBytes, url)
+        Kind.Voice -> MessageBody.Voice(seconds, url)
+    }
+}
 
 data class Message(
     val id: String,

@@ -1,0 +1,264 @@
+package vn.ltdd.nook.data.remote
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonElement
+import mockwebserver3.Dispatcher
+import mockwebserver3.MockResponse
+import mockwebserver3.MockWebServer
+import mockwebserver3.RecordedRequest
+import okhttp3.OkHttpClient
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import vn.ltdd.nook.data.Attachment
+import vn.ltdd.nook.data.AuthResult
+import vn.ltdd.nook.data.CallSignal
+import vn.ltdd.nook.data.MessageBody
+import vn.ltdd.nook.data.MessageStatus
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.TimeUnit
+
+/**
+ * Runs [RemoteChatRepository] against a MockWebServer that speaks the API contract.
+ * The WebSocket is off; pushed events are fed straight into [RemoteChatRepository.handle].
+ */
+class RemoteChatRepositoryTest {
+    private val server = MockWebServer()
+    private val requests = CopyOnWriteArrayList<RecordedRequest>()
+    private val routes = mutableMapOf<String, (RecordedRequest) -> MockResponse>()
+    private lateinit var scope: CoroutineScope
+
+    private val me = UserDto("me", "Me", "+84901234567")
+    private val tram = UserDto("u8", "Tram", "+84888999000")
+
+    private fun json(body: String, code: Int = 200) = MockResponse.Builder().code(code).addHeader("Content-Type", "application/json").body(body).build()
+    private fun <T> json(serializer: kotlinx.serialization.KSerializer<T>, value: T, code: Int = 200) = json(ApiJson.encodeToString(serializer, value), code)
+    private fun noContent() = MockResponse.Builder().code(204).build()
+
+    @Before
+    fun setUp() {
+        scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        routes["POST /auth/signin"] = { json(AuthResponse.serializer(), AuthResponse("access1", "refresh1", me)) }
+        routes["GET /users/known"] = { json("[]") }
+        routes["GET /contacts"] = { json("[]") }
+        routes["GET /conversations"] = { json("[]") }
+        routes["GET /calls"] = { json("[]") }
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                requests += request
+                val key = "${request.method} ${request.url.encodedPath}"
+                return routes[key]?.invoke(request) ?: json("""{"error":"not_found"}""", 404)
+            }
+        }
+        server.start()
+    }
+
+    @After
+    fun tearDown() {
+        scope.cancel()
+        server.close()
+    }
+
+    private fun repo(tokens: TokenStore = MemoryTokenStore()) = RemoteChatRepository(
+        baseUrl = server.url("/").toString(),
+        tokens = tokens,
+        scope = scope,
+        base = OkHttpClient.Builder().readTimeout(5, TimeUnit.SECONDS).build(),
+        newClientId = { "client-1" },
+        useSocket = false,
+    )
+
+    private suspend fun eventually(check: () -> Boolean) = withTimeout(5_000) {
+        while (!check()) delay(20)
+    }
+
+    private fun frame(type: String, data: String) = Frame(type, ApiJson.decodeFromString(JsonElement.serializer(), data))
+
+    @Test
+    fun `signing in stores the tokens and loads the home screen data`() = runBlocking {
+        val conv = ConversationDto("c1", isGroup = false, memberIds = listOf("me", "u8"), unread = 2)
+        routes["GET /conversations"] = { json(ApiJson.encodeToString(listOf(conv))) }
+        routes["GET /contacts"] = { json(ApiJson.encodeToString(listOf(tram))) }
+        val tokens = MemoryTokenStore()
+        val repo = repo(tokens)
+
+        val result = repo.signIn("0901 234 567", "123456")
+
+        assertTrue(result is AuthResult.Success)
+        assertEquals(Tokens("access1", "refresh1"), tokens.current)
+        assertEquals("me", repo.currentUser.value?.id)
+        assertEquals(listOf("c1"), repo.conversations.value.map { it.id })
+        assertEquals(setOf("u8"), repo.contactIds.value)
+        assertEquals("Tram", repo.users.value["u8"]?.name)
+        // The phone number is sent normalized.
+        val signIn = requests.first { it.url.encodedPath == "/auth/signin" }
+        assertTrue(signIn.body!!.utf8().contains("+84901234567"))
+        // Later requests carry the access token.
+        assertEquals("Bearer access1", requests.first { it.url.encodedPath == "/conversations" }.headers["Authorization"])
+    }
+
+    @Test
+    fun `server errors map to auth results`() = runBlocking {
+        val repo = repo()
+        routes["POST /auth/signin"] = { json("""{"error":"wrong_credentials"}""", 401) }
+        assertEquals(AuthResult.WrongCredentials, repo.signIn("0901234567", "nope12"))
+        routes["POST /auth/signup"] = { json("""{"error":"phone_taken"}""", 409) }
+        assertEquals(AuthResult.PhoneTaken, repo.signUp("A", "0901234567", "123456"))
+        assertEquals(AuthResult.InvalidPhone, repo.signIn("12", "123456"))
+        assertNull(repo.currentUser.value)
+    }
+
+    @Test
+    fun `an unreachable server is a network error`() = runBlocking {
+        server.close()
+        assertEquals(AuthResult.NetworkError, repo().signIn("0901234567", "123456"))
+    }
+
+    @Test
+    fun `an expired access token is refreshed and the request retried`() = runBlocking {
+        val tokens = MemoryTokenStore(Tokens("old", "refresh1"))
+        routes["GET /me"] = { req ->
+            if (req.headers["Authorization"] == "Bearer new") json(UserDto.serializer(), me) else json("""{"error":"unauthorized"}""", 401)
+        }
+        routes["POST /auth/refresh"] = { json(TokenPair.serializer(), TokenPair("new", "refresh2")) }
+
+        // Saved tokens make the repository restore the session on start.
+        val repo = repo(tokens)
+        eventually { repo.currentUser.value != null }
+
+        assertEquals(Tokens("new", "refresh2"), tokens.current)
+        assertEquals(1, requests.count { it.url.encodedPath == "/auth/refresh" })
+    }
+
+    @Test
+    fun `a rejected refresh token signs the user out`() = runBlocking {
+        val tokens = MemoryTokenStore(Tokens("old", "bad"))
+        routes["GET /me"] = { json("""{"error":"unauthorized"}""", 401) }
+        routes["POST /auth/refresh"] = { json("""{"error":"invalid_refresh_token"}""", 401) }
+        val repo = repo(tokens)
+        eventually { tokens.current == null }
+        assertNull(repo.currentUser.value)
+    }
+
+    @Test
+    fun `sending shows the message at once and swaps in the server copy`() = runBlocking {
+        val conv = ConversationDto("c1", isGroup = false, memberIds = listOf("me", "u8"))
+        routes["GET /conversations"] = { json(ApiJson.encodeToString(listOf(conv))) }
+        routes["GET /conversations/c1/messages"] = { json("[]") }
+        routes["POST /conversations/c1/messages"] = {
+            Thread.sleep(200)
+            json(MessageDto.serializer(), MessageDto("42", "client-1", "c1", "me", 1000, "sent", MessageBodyDto.Text("hello")))
+        }
+        val repo = repo()
+        repo.signIn("0901234567", "123456")
+        val sending = scope.async { repo.send("c1", MessageBody.Text("hello")) }
+
+        eventually { repo.messages("c1").let { runBlocking { it.first() } }.any { it.status == MessageStatus.Sending } }
+        sending.await()
+        val messages = repo.messages("c1").first()
+        assertEquals(listOf("42"), messages.map { it.id })
+        assertEquals(MessageStatus.Sent, messages.single().status)
+        assertEquals("42", repo.conversations.value.single().lastMessage?.id)
+        assertTrue(requests.first { it.url.encodedPath == "/conversations/c1/messages" && it.method == "POST" }.body!!.utf8().contains("\"clientId\":\"client-1\""))
+    }
+
+    @Test
+    fun `a push that arrives before the response does not duplicate the message`() = runBlocking {
+        val conv = ConversationDto("c1", isGroup = false, memberIds = listOf("me", "u8"))
+        routes["GET /conversations"] = { json(ApiJson.encodeToString(listOf(conv))) }
+        routes["GET /conversations/c1/messages"] = { json("[]") }
+        val stored = MessageDto("42", "client-1", "c1", "me", 1000, "sent", MessageBodyDto.Text("hello"))
+        val repo = repo()
+        routes["POST /conversations/c1/messages"] = {
+            runBlocking { repo.handle(Frame("message.new", ApiJson.encodeToJsonElement(MessageDto.serializer(), stored))) }
+            json(MessageDto.serializer(), stored)
+        }
+        repo.signIn("0901234567", "123456")
+        repo.send("c1", MessageBody.Text("hello"))
+        assertEquals(listOf("42"), repo.messages("c1").first().map { it.id })
+        // Our own message does not count as unread.
+        assertEquals(0, repo.conversations.value.single().unread)
+    }
+
+    @Test
+    fun `a failed send is marked as failed`() = runBlocking {
+        routes["GET /conversations"] = { json(ApiJson.encodeToString(listOf(ConversationDto("c1", false, memberIds = listOf("me", "u8"))))) }
+        routes["GET /conversations/c1/messages"] = { json("[]") }
+        routes["POST /conversations/c1/messages"] = { json("""{"error":"boom"}""", 500) }
+        val repo = repo()
+        repo.signIn("0901234567", "123456")
+        repo.send("c1", MessageBody.Text("hello"))
+        assertEquals(MessageStatus.Failed, repo.messages("c1").first().single().status)
+    }
+
+    @Test
+    fun `attachments are uploaded to the presigned url before sending`() = runBlocking {
+        routes["GET /conversations"] = { json(ApiJson.encodeToString(listOf(ConversationDto("c1", false, memberIds = listOf("me", "u8"))))) }
+        routes["GET /conversations/c1/messages"] = { json("[]") }
+        val fileUrl = server.url("/files/u/me/x/photo.jpg").toString()
+        routes["POST /uploads"] = { json(UploadResponse.serializer(), UploadResponse(server.url("/files/u/me/x/photo.jpg?sig=s").toString(), fileUrl)) }
+        routes["PUT /files/u/me/x/photo.jpg"] = { MockResponse.Builder().code(200).build() }
+        routes["POST /conversations/c1/messages"] = { req ->
+            assertTrue(req.body!!.utf8().contains("\"type\":\"photo\""))
+            json(MessageDto.serializer(), MessageDto("7", "client-1", "c1", "me", 1, "sent", MessageBodyDto.Photo(fileUrl, 4, 3)))
+        }
+        val repo = repo()
+        repo.signIn("0901234567", "123456")
+        val bytes = byteArrayOf(1, 2, 3)
+        repo.sendAttachment("c1", Attachment(Attachment.Kind.Photo, "photo.jpg", "image/jpeg", 3, "content://local", 4, 3) { bytes })
+
+        val put = requests.first { it.method == "PUT" }
+        assertEquals(3L, put.bodySize)
+        assertEquals(fileUrl, (repo.messages("c1").first().single().body as MessageBody.Photo).url)
+    }
+
+    @Test
+    fun `lookup returns null for unknown numbers`() = runBlocking {
+        routes["GET /users/lookup"] = { req ->
+            if (req.url.queryParameter("phone") == "+84888999000") json(UserDto.serializer(), tram) else json("""{"error":"not_found"}""", 404)
+        }
+        val repo = repo()
+        repo.signIn("0901234567", "123456")
+        assertEquals("u8", repo.findByPhone("+84888999000")?.id)
+        assertNull(repo.findByPhone("+84900000000"))
+    }
+
+    @Test
+    fun `pushed events update typing, presence, status and calls`() = runBlocking {
+        val last = MessageDto("5", "x", "c1", "me", 1, "sent", MessageBodyDto.Text("hi"))
+        routes["GET /conversations"] = { json(ApiJson.encodeToString(listOf(ConversationDto("c1", false, memberIds = listOf("me", "u8"), lastMessage = last)))) }
+        routes["GET /users/known"] = { json(ApiJson.encodeToString(listOf(me, tram))) }
+        val repo = repo()
+        repo.signIn("0901234567", "123456")
+
+        repo.handle(frame("typing", """{"conversationId":"c1","userId":"u8"}"""))
+        assertEquals("u8", repo.conversations.value.single().typingUserId)
+
+        repo.handle(frame("presence", """{"userId":"u8","online":true}"""))
+        assertTrue(repo.users.value["u8"]!!.online)
+
+        repo.handle(frame("message.status", """{"messageId":"5","conversationId":"c1","status":"seen"}"""))
+        assertEquals(MessageStatus.Seen, repo.conversations.value.single().lastMessage?.status)
+
+        repo.handle(frame("message.new", """{"id":"6","clientId":"y","conversationId":"c1","senderId":"u8","sentAt":2,"status":"sent","body":{"type":"text","text":"yo"}}"""))
+        val conv = repo.conversations.value.single()
+        assertEquals(1, conv.unread)
+        assertNull("A new message from the typist clears the indicator", conv.typingUserId)
+
+        val signal = scope.async { repo.callSignals.first() }
+        delay(50)
+        repo.handle(frame("call.offer", """{"callId":"k1","conversationId":"c1","video":true,"sdp":"v=0","fromUserId":"u8"}"""))
+        assertEquals(CallSignal.Offer("k1", "c1", true, "v=0", "u8"), signal.await())
+    }
+}

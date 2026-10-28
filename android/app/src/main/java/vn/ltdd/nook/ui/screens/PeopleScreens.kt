@@ -60,6 +60,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import vn.ltdd.nook.R
 import vn.ltdd.nook.data.ChatRepository
 import vn.ltdd.nook.data.PhoneNumbers
@@ -80,6 +81,9 @@ sealed interface LookupResult {
     data object Idle : LookupResult
     data object Invalid : LookupResult
     data object NotFound : LookupResult
+    data object Searching : LookupResult
+    /** The server could not be reached. */
+    data object Failed : LookupResult
     data class Found(val user: User, val isContact: Boolean) : LookupResult
 }
 
@@ -106,27 +110,43 @@ class PeopleViewModel(private val repository: ChatRepository) : ViewModel() {
 
     fun lookup() {
         val e164 = PhoneNumbers.normalizeVn(form.value.phone)
-        val result = when {
-            e164 == null -> LookupResult.Invalid
-            else -> repository.findByPhone(e164)?.let { LookupResult.Found(it, it.id in repository.contactIds.value) } ?: LookupResult.NotFound
+        if (e164 == null) {
+            form.update { it.copy(lookup = LookupResult.Invalid) }
+            return
         }
-        form.update { it.copy(lookup = result) }
+        form.update { it.copy(lookup = LookupResult.Searching) }
+        viewModelScope.launch {
+            val result = try {
+                repository.findByPhone(e164)?.let { LookupResult.Found(it, it.id in repository.contactIds.value) } ?: LookupResult.NotFound
+            } catch (_: java.io.IOException) {
+                LookupResult.Failed
+            }
+            form.update { it.copy(lookup = result) }
+        }
     }
 
     fun addContact(userId: String) = repository.addContact(userId)
 
-    fun openDirect(userId: String): String = repository.openDirect(userId)
+    /** Opens (or creates) the direct chat, then calls [onOpened] with its id. Network errors are ignored. */
+    fun openDirect(userId: String, onOpened: (String) -> Unit) {
+        viewModelScope.launch { runCatching { repository.openDirect(userId) }.onSuccess(onOpened) }
+    }
 
     fun onGroupName(v: String) = form.update { it.copy(groupName = v.take(48)) }
 
     fun toggle(userId: String) = form.update { s -> s.copy(selected = if (userId in s.selected) s.selected - userId else s.selected + userId) }
 
-    fun createGroup(): String? {
+    /** @return false if the form is incomplete; otherwise [onCreated] runs once the server has created the group. */
+    fun createGroup(onCreated: (String) -> Unit): Boolean {
         val s = form.value
-        if (!s.canCreateGroup) return null
-        val id = repository.createGroup(s.groupName, s.selected.toList())
-        form.value = PeopleState()
-        return id
+        if (!s.canCreateGroup) return false
+        viewModelScope.launch {
+            runCatching { repository.createGroup(s.groupName, s.selected.toList()) }.onSuccess { id ->
+                form.value = PeopleState()
+                onCreated(id)
+            }
+        }
+        return true
     }
 }
 
@@ -179,12 +199,12 @@ fun NewChatScreen(viewModel: PeopleViewModel, onBack: () -> Unit, onOpenChat: (S
                         when (result) {
                             is LookupResult.Found -> FoundCard(
                                 result,
-                                onMessage = { onOpenChat(viewModel.openDirect(result.user.id)) },
+                                onMessage = { viewModel.openDirect(result.user.id, onOpenChat) },
                                 onAdd = { viewModel.addContact(result.user.id) },
                                 modifier = Modifier.padding(top = 16.dp),
                             )
-                            LookupResult.NotFound -> Text(
-                                stringResource(R.string.result_not_found),
+                            LookupResult.NotFound, LookupResult.Failed -> Text(
+                                stringResource(if (result == LookupResult.Failed) R.string.error_network else R.string.result_not_found),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = Nook.Mist,
                                 modifier = Modifier.padding(top = 16.dp, start = 4.dp),
@@ -219,7 +239,7 @@ fun NewChatScreen(viewModel: PeopleViewModel, onBack: () -> Unit, onOpenChat: (S
                 }
             }
             items(state.contacts, key = { it.id }) { u ->
-                PersonRow(u, onClick = { onOpenChat(viewModel.openDirect(u.id)) }, modifier = Modifier.scrollReveal(listState, u.id))
+                PersonRow(u, onClick = { viewModel.openDirect(u.id, onOpenChat) }, modifier = Modifier.scrollReveal(listState, u.id))
             }
         }
     }
@@ -308,7 +328,7 @@ fun NewGroupScreen(viewModel: PeopleViewModel, onBack: () -> Unit, onCreated: (S
         ) {
             NookButton(
                 stringResource(R.string.create_group),
-                onClick = { viewModel.createGroup()?.let(onCreated) },
+                onClick = { viewModel.createGroup(onCreated) },
                 enabled = state.canCreateGroup,
                 tone = ButtonTone.Light,
                 modifier = Modifier.widthIn(max = 480.dp).fillMaxWidth(),

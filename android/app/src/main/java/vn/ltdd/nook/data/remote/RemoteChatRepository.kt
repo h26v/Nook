@@ -1,0 +1,456 @@
+package vn.ltdd.nook.data.remote
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onStart
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.KSerializer
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import retrofit2.HttpException
+import vn.ltdd.nook.data.Attachment
+import vn.ltdd.nook.data.AuthResult
+import vn.ltdd.nook.data.CallLog
+import vn.ltdd.nook.data.CallSignal
+import vn.ltdd.nook.data.ChatRepository
+import vn.ltdd.nook.data.Conversation
+import vn.ltdd.nook.data.Message
+import vn.ltdd.nook.data.MessageBody
+import vn.ltdd.nook.data.MessageStatus
+import vn.ltdd.nook.data.PhoneNumbers
+import vn.ltdd.nook.data.User
+import vn.ltdd.nook.data.remote.ApiMappers.toDto
+import vn.ltdd.nook.data.remote.ApiMappers.toModel
+import java.io.IOException
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * [ChatRepository] backed by the Ktor server: REST for requests, a WebSocket for pushed events.
+ *
+ * State lives in StateFlows exactly like [vn.ltdd.nook.data.FakeChatRepository], so the UI cannot tell
+ * the two apart. Sends are optimistic: a message appears at once with a `local:<clientId>` id and status
+ * Sending, then is replaced by the server copy (matched on clientId), whether the HTTP response or the
+ * WebSocket push arrives first.
+ *
+ * @param base OkHttp client without auth; the API client is built on top of it.
+ */
+class RemoteChatRepository(
+    private val baseUrl: String,
+    private val tokens: TokenStore,
+    private val scope: CoroutineScope,
+    private val base: OkHttpClient = OkHttpClient(),
+    private val now: () -> Long = System::currentTimeMillis,
+    private val newClientId: () -> String = { UUID.randomUUID().toString() },
+    /** Disabled in tests that only exercise REST. */
+    private val useSocket: Boolean = true,
+) : ChatRepository {
+
+    private val api: NookApi = createApi(baseUrl, base, tokens) { scope.launch { clearSession() } }
+
+    private val socket = RealtimeSocket(
+        baseUrl = baseUrl,
+        client = base,
+        scope = scope,
+        accessToken = { tokens.current?.access },
+        beforeReconnect = { api.me() },
+        onOpen = { scope.launch { catchUp() } },
+        onFrame = { frame -> scope.launch { handle(frame) } },
+    )
+
+    private val _currentUser = MutableStateFlow<User?>(null)
+    override val currentUser: StateFlow<User?> = _currentUser.asStateFlow()
+
+    private val _users = MutableStateFlow<Map<String, User>>(emptyMap())
+    override val users: StateFlow<Map<String, User>> = _users.asStateFlow()
+
+    private val _contactIds = MutableStateFlow<Set<String>>(emptySet())
+    override val contactIds: StateFlow<Set<String>> = _contactIds.asStateFlow()
+
+    private val _conversations = MutableStateFlow<List<Conversation>>(emptyList())
+    override val conversations: StateFlow<List<Conversation>> = _conversations.asStateFlow()
+
+    private val _calls = MutableStateFlow<List<CallLog>>(emptyList())
+    override val calls: StateFlow<List<CallLog>> = _calls.asStateFlow()
+
+    private val _messages = MutableStateFlow<Map<String, List<Message>>>(emptyMap())
+    private val loaded = ConcurrentHashMap.newKeySet<String>()
+
+    private val _callSignals = MutableSharedFlow<CallSignal>(extraBufferCapacity = 64)
+    override val callSignals: SharedFlow<CallSignal> = _callSignals.asSharedFlow()
+    override val supportsRealCalls: Boolean = true
+
+    private val typingClear = ConcurrentHashMap<String, Job>()
+    private val lastTypingSent = ConcurrentHashMap<String, Long>()
+    private val lastReadSent = ConcurrentHashMap<String, String>()
+
+    private val meId: String get() = _currentUser.value?.id.orEmpty()
+
+    init {
+        // Stay signed in across restarts: tokens saved by a previous session are tried first.
+        scope.launch {
+            if (tokens.load() == null) return@launch
+            try {
+                onSignedIn(api.me())
+            } catch (e: HttpException) {
+                if (e.code() == 401) clearSession()
+            } catch (_: IOException) {
+                // Offline at launch: the user signs in again once the server is reachable.
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- auth
+
+    override suspend fun signIn(phone: String, password: String): AuthResult {
+        val e164 = PhoneNumbers.normalizeVn(phone) ?: return AuthResult.InvalidPhone
+        return authenticate { api.signIn(SignInRequest(e164, password)) }
+    }
+
+    override suspend fun signUp(name: String, phone: String, password: String): AuthResult {
+        val e164 = PhoneNumbers.normalizeVn(phone) ?: return AuthResult.InvalidPhone
+        return authenticate { api.signUp(SignUpRequest(name.trim(), e164, password)) }
+    }
+
+    private suspend fun authenticate(call: suspend () -> AuthResponse): AuthResult = try {
+        val res = call()
+        withContext(Dispatchers.IO) { tokens.save(Tokens(res.accessToken, res.refreshToken)) }
+        AuthResult.Success(onSignedIn(res.user))
+    } catch (e: HttpException) {
+        when (errorCode(e)) {
+            "phone_taken" -> AuthResult.PhoneTaken
+            "invalid_phone" -> AuthResult.InvalidPhone
+            "wrong_credentials" -> AuthResult.WrongCredentials
+            else -> if (e.code() == 401) AuthResult.WrongCredentials else AuthResult.NetworkError
+        }
+    } catch (_: IOException) {
+        AuthResult.NetworkError
+    }
+
+    private suspend fun onSignedIn(dto: UserDto): User {
+        val me = dto.toModel().copy(online = true)
+        _users.update { it + (me.id to me) }
+        _currentUser.value = me
+        refreshAll()
+        if (useSocket) socket.start()
+        return me
+    }
+
+    override fun signOut() {
+        scope.launch { clearSession() }
+    }
+
+    private suspend fun clearSession() {
+        socket.stop()
+        withContext(Dispatchers.IO) { tokens.save(null) }
+        _currentUser.value = null
+        _users.value = emptyMap()
+        _contactIds.value = emptySet()
+        _conversations.value = emptyList()
+        _calls.value = emptyList()
+        _messages.value = emptyMap()
+        loaded.clear()
+        lastReadSent.clear()
+    }
+
+    /** Loads everything the home screen shows. Each part fails independently. */
+    private suspend fun refreshAll() = withContext(scope.coroutineContext) {
+        val known = async { runCatching { api.knownUsers() }.getOrNull() }
+        val contacts = async { runCatching { api.contacts() }.getOrNull() }
+        val convs = async { runCatching { api.conversations() }.getOrNull() }
+        val calls = async { runCatching { api.calls() }.getOrNull() }
+        known.await()?.let { list -> putUsers(list) }
+        contacts.await()?.let { list ->
+            putUsers(list)
+            _contactIds.value = list.map { it.id }.toSet()
+        }
+        convs.await()?.let { list -> _conversations.value = mergeConversations(list.map { it.toModel(baseUrl) }) }
+        calls.await()?.let { list -> _calls.value = list.map { it.toModel() } }
+    }
+
+    /** After a reconnect: reload lists and the history of conversations already open. */
+    private suspend fun catchUp() {
+        refreshAll()
+        loaded.toList().forEach { loadHistory(it) }
+    }
+
+    private fun putUsers(list: List<UserDto>) {
+        val me = meId
+        _users.update { current -> current + list.associate { dto -> dto.id to dto.toModel().let { u -> if (u.id == me) u.copy(online = true) else u } } }
+    }
+
+    /** Keeps local-only details (typing) when the server list replaces the conversations. */
+    private fun mergeConversations(fresh: List<Conversation>): List<Conversation> {
+        val old = _conversations.value.associateBy { it.id }
+        return fresh.map { c ->
+            val prev = old[c.id]
+            // Keep an optimistic last message that is newer than what the server knows.
+            val last = listOfNotNull(c.lastMessage, prev?.lastMessage?.takeIf { it.id.startsWith(LOCAL) }).maxByOrNull { it.sentAt }
+            c.copy(typingUserId = prev?.typingUserId, lastMessage = last)
+        }
+    }
+
+    // ---------------------------------------------------------------- messages
+
+    override fun messages(conversationId: String): Flow<List<Message>> =
+        _messages.map { it[conversationId].orEmpty() }.onStart {
+            if (loaded.add(conversationId)) scope.launch { loadHistory(conversationId) }
+        }
+
+    private suspend fun loadHistory(conversationId: String) {
+        val page = runCatching { api.messages(conversationId) }.getOrNull() ?: return
+        page.forEach { upsert(it.toModel(baseUrl), it.clientId) }
+    }
+
+    override suspend fun send(conversationId: String, body: MessageBody) {
+        val clientId = newClientId()
+        addLocal(conversationId, clientId, body)
+        val dto = body.toDto()
+        if (dto == null) {
+            setStatus(conversationId, LOCAL + clientId, MessageStatus.Failed)
+            return
+        }
+        deliver(conversationId, clientId, dto)
+    }
+
+    override suspend fun sendAttachment(conversationId: String, attachment: Attachment) {
+        val clientId = newClientId()
+        addLocal(conversationId, clientId, attachment.toBody(attachment.localUri))
+        try {
+            val bytes = attachment.read()
+            val target = api.createUpload(UploadRequest(attachment.fileName, attachment.mimeType, bytes.size.toLong()))
+            upload(target.uploadUrl, bytes, attachment.mimeType)
+            val body = attachment.toBody(target.fileUrl).toDto(attachment.width, attachment.height)!!
+            deliver(conversationId, clientId, body)
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            setStatus(conversationId, LOCAL + clientId, MessageStatus.Failed)
+        }
+    }
+
+    private suspend fun upload(url: String, bytes: ByteArray, mimeType: String) = withContext(Dispatchers.IO) {
+        val request = Request.Builder().url(url).put(bytes.toRequestBody(mimeType.toMediaTypeOrNull())).build()
+        base.newCall(request).execute().use { res -> if (!res.isSuccessful) throw IOException("upload failed: ${res.code}") }
+    }
+
+    private suspend fun deliver(conversationId: String, clientId: String, body: MessageBodyDto) {
+        try {
+            val stored = api.send(conversationId, SendMessageRequest(clientId, body))
+            upsert(stored.toModel(baseUrl), clientId)
+        } catch (e: Exception) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            setStatus(conversationId, LOCAL + clientId, MessageStatus.Failed)
+        }
+    }
+
+    private fun addLocal(conversationId: String, clientId: String, body: MessageBody) {
+        val message = Message(LOCAL + clientId, conversationId, meId, body, now(), MessageStatus.Sending)
+        _messages.update { all -> all + (conversationId to (all[conversationId].orEmpty() + message)) }
+        updateConversation(conversationId) { it.copy(lastMessage = message) }
+    }
+
+    /**
+     * Inserts or replaces a server message. Our own message replaces its optimistic copy, so a message
+     * never shows twice. Status never moves backwards (a late "sent" does not undo "seen").
+     */
+    private fun upsert(message: Message, clientId: String) {
+        val localId = LOCAL + clientId
+        _messages.update { all ->
+            val list = all[message.conversationId].orEmpty()
+            val existing = list.firstOrNull { it.id == message.id }
+            val merged = if (existing != null && existing.status.ordinal > message.status.ordinal && existing.status != MessageStatus.Failed) {
+                message.copy(status = existing.status)
+            } else {
+                message
+            }
+            val rest = list.filter { it.id != message.id && !(message.senderId == meId && it.id == localId) }
+            all + (message.conversationId to (rest + merged).sortedBy { it.sentAt })
+        }
+        updateConversation(message.conversationId) { c ->
+            val last = c.lastMessage
+            if (last == null || last.id == localId || last.id == message.id || last.sentAt <= message.sentAt) c.copy(lastMessage = message) else c
+        }
+    }
+
+    private fun setStatus(conversationId: String, messageId: String, status: MessageStatus) {
+        _messages.update { all ->
+            all + (conversationId to all[conversationId].orEmpty().map { if (it.id == messageId) it.copy(status = status) else it })
+        }
+        updateConversation(conversationId) { c ->
+            if (c.lastMessage?.id == messageId) c.copy(lastMessage = c.lastMessage.copy(status = status)) else c
+        }
+    }
+
+    private fun updateConversation(id: String, transform: (Conversation) -> Conversation) {
+        _conversations.update { list -> list.map { if (it.id == id) transform(it) else it } }
+    }
+
+    override fun notifyTyping(conversationId: String) {
+        val t = now()
+        val last = lastTypingSent[conversationId] ?: 0L
+        if (t - last < TYPING_THROTTLE_MS) return
+        lastTypingSent[conversationId] = t
+        sendFrame("typing", TypingEvent.serializer(), TypingEvent(conversationId))
+    }
+
+    override fun markRead(conversationId: String) {
+        updateConversation(conversationId) { it.copy(unread = 0) }
+        val latest = (_messages.value[conversationId].orEmpty().lastOrNull { !it.id.startsWith(LOCAL) }
+            ?: _conversations.value.firstOrNull { it.id == conversationId }?.lastMessage?.takeIf { !it.id.startsWith(LOCAL) })
+            ?: return
+        if (lastReadSent[conversationId] == latest.id) return
+        lastReadSent[conversationId] = latest.id
+        scope.launch { runCatching { api.markRead(conversationId, ReadRequest(latest.id)) }.onFailure { lastReadSent.remove(conversationId) } }
+    }
+
+    override fun togglePin(conversationId: String) {
+        val pinned = !(_conversations.value.firstOrNull { it.id == conversationId }?.pinned ?: false)
+        updateConversation(conversationId) { it.copy(pinned = pinned) }
+        scope.launch {
+            runCatching { api.pin(conversationId, PinRequest(pinned)) }.onFailure { updateConversation(conversationId) { it.copy(pinned = !pinned) } }
+        }
+    }
+
+    // ---------------------------------------------------------------- people and conversations
+
+    override suspend fun findByPhone(e164: String): User? = try {
+        val dto = api.lookup(e164)
+        putUsers(listOf(dto))
+        dto.toModel().takeIf { it.id != meId }
+    } catch (e: HttpException) {
+        if (e.code() == 404) null else throw IOException("lookup failed: ${e.code()}", e)
+    }
+
+    override fun addContact(userId: String) {
+        _contactIds.update { it + userId }
+        scope.launch { runCatching { api.addContact(AddContactRequest(userId)) } }
+    }
+
+    override suspend fun openDirect(userId: String): String {
+        val conv = api.openDirect(DirectRequest(userId)).toModel(baseUrl)
+        putConversation(conv)
+        _contactIds.update { it + userId }
+        return conv.id
+    }
+
+    override suspend fun createGroup(title: String, memberIds: List<String>): String {
+        val conv = api.createGroup(GroupRequest(title.trim(), memberIds.distinct())).toModel(baseUrl)
+        putConversation(conv)
+        return conv.id
+    }
+
+    private fun putConversation(conv: Conversation) {
+        _conversations.update { list -> if (list.any { it.id == conv.id }) list.map { if (it.id == conv.id) conv else it } else listOf(conv) + list }
+    }
+
+    override fun updateProfile(name: String, bio: String) {
+        val user = _currentUser.value ?: return
+        val updated = user.copy(name = name.trim().ifEmpty { user.name }, bio = bio.trim())
+        _currentUser.value = updated
+        _users.update { it + (updated.id to updated) }
+        scope.launch {
+            runCatching { api.updateMe(UpdateProfileRequest(updated.name, updated.bio)) }.onSuccess { dto ->
+                val fresh = dto.toModel().copy(online = true)
+                _currentUser.value = fresh
+                _users.update { it + (fresh.id to fresh) }
+            }
+        }
+    }
+
+    override fun logCall(conversationId: String, video: Boolean, durationSec: Int) {
+        // The server records calls from signaling; give it a moment, then reload the history.
+        scope.launch {
+            delay(600)
+            runCatching { api.calls() }.onSuccess { list -> _calls.value = list.map { it.toModel() } }
+        }
+    }
+
+    // ---------------------------------------------------------------- calls
+
+    override fun sendCallSignal(signal: CallSignal) {
+        when (signal) {
+            is CallSignal.Offer -> sendFrame("call.offer", CallOfferEvent.serializer(), CallOfferEvent(signal.callId, signal.conversationId, signal.video, signal.sdp))
+            is CallSignal.Answer -> sendFrame("call.answer", CallOfferEvent.serializer(), CallOfferEvent(signal.callId, signal.conversationId, signal.video, signal.sdp))
+            is CallSignal.Ice -> sendFrame("call.ice", CallIceEvent.serializer(), CallIceEvent(signal.callId, IceCandidateDto(signal.sdpMid, signal.sdpMLineIndex, signal.candidate)))
+            is CallSignal.End -> sendFrame("call.end", CallEndEvent.serializer(), CallEndEvent(signal.callId, signal.reason))
+        }
+    }
+
+    private fun <T> sendFrame(type: String, serializer: KSerializer<T>, data: T) {
+        socket.send(Frame(type, ApiJson.encodeToJsonElement(serializer, data)))
+    }
+
+    // ---------------------------------------------------------------- pushed events
+
+    /** Applies one WebSocket event. Internal so tests can feed frames without a socket. */
+    internal suspend fun handle(frame: Frame) {
+        fun <T> decode(serializer: KSerializer<T>): T = ApiJson.decodeFromJsonElement(serializer, frame.data)
+        when (frame.type) {
+            "message.new" -> onNewMessage(decode(MessageDto.serializer()))
+            "message.status" -> {
+                val e = decode(StatusEvent.serializer())
+                setStatus(e.conversationId, e.messageId, ApiMappers.statusOf(e.status))
+            }
+            "typing" -> {
+                val e = decode(TypingEvent.serializer())
+                if (e.userId == meId) return
+                updateConversation(e.conversationId) { it.copy(typingUserId = e.userId) }
+                typingClear.remove(e.conversationId)?.cancel()
+                typingClear[e.conversationId] = scope.launch {
+                    delay(TYPING_VISIBLE_MS)
+                    updateConversation(e.conversationId) { if (it.typingUserId == e.userId) it.copy(typingUserId = null) else it }
+                }
+            }
+            "presence" -> {
+                val e = decode(PresenceEvent.serializer())
+                _users.update { all -> all[e.userId]?.let { all + (e.userId to it.copy(online = e.online)) } ?: all }
+            }
+            "call.offer" -> decode(CallOfferEvent.serializer()).let { _callSignals.emit(CallSignal.Offer(it.callId, it.conversationId, it.video, it.sdp, it.fromUserId)) }
+            "call.answer" -> decode(CallOfferEvent.serializer()).let { _callSignals.emit(CallSignal.Answer(it.callId, it.conversationId, it.video, it.sdp, it.fromUserId)) }
+            "call.ice" -> decode(CallIceEvent.serializer()).let { _callSignals.emit(CallSignal.Ice(it.callId, it.candidate.sdpMid, it.candidate.sdpMLineIndex, it.candidate.candidate)) }
+            "call.end" -> decode(CallEndEvent.serializer()).let { _callSignals.emit(CallSignal.End(it.callId, it.reason)) }
+        }
+    }
+
+    private suspend fun onNewMessage(dto: MessageDto) {
+        val message = dto.toModel(baseUrl)
+        if (_conversations.value.none { it.id == message.conversationId }) {
+            // A conversation someone else just started with us: fetch it and its members.
+            runCatching { api.conversation(message.conversationId) }.onSuccess { putConversation(it.toModel(baseUrl).copy(unread = 0)) }
+            runCatching { api.knownUsers() }.onSuccess { putUsers(it) }
+        }
+        val isNew = _messages.value[message.conversationId].orEmpty().none { it.id == message.id }
+        upsert(message, dto.clientId)
+        if (message.senderId != meId && isNew) {
+            typingClear.remove(message.conversationId)?.cancel()
+            updateConversation(message.conversationId) { c ->
+                c.copy(unread = c.unread + 1, typingUserId = if (c.typingUserId == message.senderId) null else c.typingUserId)
+            }
+        }
+    }
+
+    private fun errorCode(e: HttpException): String? = runCatching {
+        e.response()?.errorBody()?.string()?.let { ApiJson.decodeFromString(ErrorResponse.serializer(), it).error }
+    }.getOrNull()
+
+    private companion object {
+        const val LOCAL = "local:"
+        const val TYPING_THROTTLE_MS = 3_000L
+        const val TYPING_VISIBLE_MS = 4_000L
+    }
+}
