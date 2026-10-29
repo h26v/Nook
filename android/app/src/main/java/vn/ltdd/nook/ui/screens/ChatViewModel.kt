@@ -8,7 +8,12 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import vn.ltdd.nook.data.Attachment
+import vn.ltdd.nook.media.AttachmentSource
 import vn.ltdd.nook.data.ChatRepository
 import vn.ltdd.nook.data.Conversation
 import vn.ltdd.nook.data.Message
@@ -22,7 +27,14 @@ data class ChatState(
     val meId: String = "me",
 )
 
-class ChatViewModel(private val repository: ChatRepository, val conversationId: String) : ViewModel() {
+/**
+ * @param media reads picked files and records voice notes. Null in unit tests, where attachments are simulated.
+ */
+class ChatViewModel(
+    private val repository: ChatRepository,
+    val conversationId: String,
+    private val media: AttachmentSource? = null,
+) : ViewModel() {
 
     val state: StateFlow<ChatState> = combine(
         repository.conversations,
@@ -39,7 +51,15 @@ class ChatViewModel(private val repository: ChatRepository, val conversationId: 
 
     private var attachmentSeed = 0
 
+    /** Seconds recorded so far, or null when not recording. Lives here so rotation does not stop a recording. */
+    private val _recording = MutableStateFlow<Int?>(null)
+    val recording: StateFlow<Int?> = _recording.asStateFlow()
+    private var recordingTicker: Job? = null
+
+    val hasRealMedia: Boolean get() = media != null
+
     fun onDraft(value: String) {
+        if (value.isNotEmpty() && value.length > _draft.value.length) repository.notifyTyping(conversationId)
         _draft.value = value
     }
 
@@ -50,7 +70,56 @@ class ChatViewModel(private val repository: ChatRepository, val conversationId: 
         send(MessageBody.Text(text))
     }
 
-    // UI build: attachments are simulated. With a back end this opens Photo Picker / SAF and uploads for real.
+    /** A photo from the Photo Picker or the camera. */
+    fun sendPhotoUri(uri: String) = sendAttachment { media?.photo(uri) }
+
+    /** A document picked with the Storage Access Framework. */
+    fun sendFileUri(uri: String) = sendAttachment { media?.file(uri) }
+
+    fun newCameraUri(): String? = media?.newCameraUri()
+
+    /** Starts recording, or stops and sends when already recording. */
+    fun toggleRecording() {
+        val source = media ?: return sendVoice()
+        if (_recording.value != null) {
+            stopRecording(send = true)
+            return
+        }
+        if (!source.startRecording()) return
+        _recording.value = 0
+        recordingTicker = viewModelScope.launch {
+            while (true) {
+                delay(1000)
+                _recording.update { it?.plus(1) }
+            }
+        }
+    }
+
+    fun cancelRecording() = stopRecording(send = false)
+
+    private fun stopRecording(send: Boolean) {
+        recordingTicker?.cancel()
+        _recording.value = null
+        val source = media ?: return
+        if (!send) {
+            source.cancelRecording()
+            return
+        }
+        sendAttachment { source.stopRecording() }
+    }
+
+    private fun sendAttachment(load: suspend () -> Attachment?) {
+        viewModelScope.launch {
+            val attachment = load() ?: return@launch
+            repository.sendAttachment(conversationId, attachment)
+        }
+    }
+
+    override fun onCleared() {
+        media?.cancelRecording()
+    }
+
+    // Simulated attachments, used by unit tests (no media source).
     fun sendPhoto() = send(MessageBody.Photo(hue = (attachmentSeed++ * 67f + 30f) % 360f, aspect = listOf(1.3f, 0.8f, 1f)[attachmentSeed % 3]))
 
     fun sendFile() = send(MessageBody.FileDoc(listOf("bao-cao-do-an.docx", "slide-demo.pptx", "app-release.apk")[attachmentSeed++ % 3], 1_840_000L + attachmentSeed * 312_000L))

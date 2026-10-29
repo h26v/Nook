@@ -74,7 +74,19 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.ContextCompat
+import coil3.compose.AsyncImage
 import vn.ltdd.nook.R
+import vn.ltdd.nook.ui.LocalAppServices
 import vn.ltdd.nook.data.Message
 import vn.ltdd.nook.data.MessageBody
 import vn.ltdd.nook.data.MessageStatus
@@ -100,7 +112,58 @@ fun ChatScreen(
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val draft by viewModel.draft.collectAsStateWithLifecycle()
+    val recording by viewModel.recording.collectAsStateWithLifecycle()
     val conv = state.conversation
+    val context = LocalContext.current
+
+    // Real attachments: Photo Picker, camera, documents (SAF) and the microphone.
+    val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        uri?.let { viewModel.sendPhotoUri(it.toString()) }
+    }
+    // Before Android 13 the Photo Picker is a Google Play services backport that may first download an update
+    // (and stalls on emulators such as LDPlayer), so older versions use the regular content chooser.
+    val getImage = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        uri?.let { viewModel.sendPhotoUri(it.toString()) }
+    }
+    var cameraUri by rememberSaveable { mutableStateOf<String?>(null) }
+    val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { saved ->
+        val uri = cameraUri
+        if (saved && uri != null) viewModel.sendPhotoUri(uri)
+    }
+    val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let { viewModel.sendFileUri(it.toString()) }
+    }
+    fun launchCamera() {
+        val uri = viewModel.newCameraUri() ?: return
+        cameraUri = uri
+        takePhoto.launch(Uri.parse(uri))
+    }
+    val askMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) viewModel.toggleRecording()
+    }
+    val askCamera = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) launchCamera()
+    }
+    fun has(permission: String) = ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+    val real = viewModel.hasRealMedia
+    val onPhoto = {
+        when {
+            !real -> viewModel.sendPhoto()
+            android.os.Build.VERSION.SDK_INT >= 33 -> pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            else -> getImage.launch("image/*")
+        }
+    }
+    val onCamera = {
+        when {
+            !real -> viewModel.sendPhoto()
+            has(Manifest.permission.CAMERA) -> launchCamera()
+            else -> askCamera.launch(Manifest.permission.CAMERA)
+        }
+    }
+    val onFile = { if (real) pickFile.launch(arrayOf("*/*")) else viewModel.sendFile() }
+    val onVoice = {
+        if (!real || recording != null || has(Manifest.permission.RECORD_AUDIO)) viewModel.toggleRecording() else askMic.launch(Manifest.permission.RECORD_AUDIO)
+    }
     val listState = rememberLazyListState()
     var trayOpen by rememberSaveable { mutableStateOf(false) }
 
@@ -184,10 +247,12 @@ fun ChatScreen(
                 trayOpen = trayOpen,
                 onToggleTray = { trayOpen = !trayOpen },
                 onSend = viewModel::sendText,
-                onPhoto = { viewModel.sendPhoto(); trayOpen = false },
-                onCamera = { viewModel.sendPhoto(); trayOpen = false },
-                onFile = { viewModel.sendFile(); trayOpen = false },
-                onVoice = { viewModel.sendVoice(); trayOpen = false },
+                onPhoto = { onPhoto(); trayOpen = false },
+                onCamera = { onCamera(); trayOpen = false },
+                onFile = { onFile(); trayOpen = false },
+                onVoice = { onVoice(); trayOpen = false },
+                recordingSeconds = recording,
+                onCancelRecording = viewModel::cancelRecording,
             )
         }
     }
@@ -268,6 +333,7 @@ private fun StatusLine(status: MessageStatus) {
             MessageStatus.Sending -> Triple(NookIcons.Check, R.string.sending, Nook.Mist)
             MessageStatus.Sent -> Triple(NookIcons.Check, R.string.sent, Nook.Mist)
             MessageStatus.Seen -> Triple(NookIcons.CheckDouble, R.string.seen, Nook.Sea)
+            MessageStatus.Failed -> Triple(NookIcons.Close, R.string.not_sent, Nook.Danger)
         }
         AnimatedContent(Triple(icon, label, color), transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "statusLine") { (ic, lb, col) ->
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -367,6 +433,10 @@ private fun PhotoBubble(body: MessageBody.Photo, at: Long, shape: RoundedCornerS
             .clip(shape),
     ) {
         GradientArt(body.hue, Modifier.fillMaxSize())
+        // The generated art doubles as the placeholder while the real photo loads.
+        if (body.url != null) {
+            AsyncImage(model = body.url, contentDescription = body.caption.ifEmpty { null }, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        }
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.55f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.55f))))
         Row(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.Bottom) {
             Text(body.caption, style = MaterialTheme.typography.bodyMedium, color = Color.White, modifier = Modifier.weight(1f), maxLines = 2)
@@ -379,11 +449,21 @@ private fun PhotoBubble(body: MessageBody.Photo, at: Long, shape: RoundedCornerS
 private fun FileBubble(body: MessageBody.FileDoc, mine: Boolean, shape: RoundedCornerShape) {
     val bg = if (mine) Nook.Bone else Nook.Ink3
     val fg = if (mine) Nook.Ink else Nook.Bone
+    val context = LocalContext.current
     Row(
         Modifier
             .widthIn(min = 220.dp)
             .clip(shape)
             .background(bg)
+            .pressable {
+                // Opens (downloads) the file in the browser or a viewer app.
+                val url = body.url
+                if (url != null) {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                    runCatching { context.startActivity(intent) }
+                }
+            }
             .padding(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -411,15 +491,26 @@ private fun FileBubble(body: MessageBody.FileDoc, mine: Boolean, shape: RoundedC
 private fun VoiceBubble(body: MessageBody.Voice, id: String, mine: Boolean, shape: RoundedCornerShape) {
     val bg = if (mine) Nook.Bone else Nook.Ink3
     val fg = if (mine) Nook.Ink else Nook.Bone
-    var playing by remember { mutableStateOf(false) }
-    val progress = remember { Animatable(0f) }
-    LaunchedEffect(playing) {
-        if (playing) {
-            progress.snapTo(0f)
-            progress.animateTo(1f, tween(body.seconds * 1000, easing = LinearEasing))
-            playing = false
-            progress.snapTo(0f)
+    val player = LocalAppServices.current.voicePlayer
+    val voice = player?.state?.collectAsStateWithLifecycle()?.value
+    // Real playback with ExoPlayer when the note has a url; otherwise (seeded demo data) a timed animation.
+    val url = body.url
+    val realPlayback = player != null && url != null
+    var simulatedPlaying by remember { mutableStateOf(false) }
+    val progressAnim = remember { Animatable(0f) }
+    LaunchedEffect(simulatedPlaying) {
+        if (simulatedPlaying) {
+            progressAnim.snapTo(0f)
+            progressAnim.animateTo(1f, tween(body.seconds * 1000, easing = LinearEasing))
+            simulatedPlaying = false
+            progressAnim.snapTo(0f)
         }
+    }
+    val isThis = realPlayback && voice?.url == url
+    val playing = if (realPlayback) isThis && voice?.playing == true else simulatedPlaying
+    val progressValue = if (realPlayback) (if (isThis) voice?.progress ?: 0f else 0f) else progressAnim.value
+    val toggle = {
+        if (player != null && url != null) player.toggle(url) else simulatedPlaying = !simulatedPlaying
     }
     // Fake waveform, stable per message id.
     val bars = remember(id) {
@@ -435,7 +526,7 @@ private fun VoiceBubble(body: MessageBody.Voice, id: String, mine: Boolean, shap
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(
-            Modifier.size(38.dp).clip(CircleShape).background(if (mine) Nook.Ink else Nook.Ember).pressable { playing = !playing },
+            Modifier.size(38.dp).clip(CircleShape).background(if (mine) Nook.Ink else Nook.Ember).pressable(onClick = toggle),
             contentAlignment = Alignment.Center,
         ) {
             Icon(if (playing) NookIcons.Pause else NookIcons.Play, null, tint = if (mine) Nook.Bone else Nook.Ink, modifier = Modifier.size(16.dp))
@@ -444,7 +535,7 @@ private fun VoiceBubble(body: MessageBody.Voice, id: String, mine: Boolean, shap
         Canvas(Modifier.width(140.dp).height(30.dp)) {
             val w = size.width / bars.size
             bars.forEachIndexed { i, h ->
-                val played = i.toFloat() / bars.size < progress.value
+                val played = i.toFloat() / bars.size < progressValue
                 val bh = size.height * h
                 drawRoundRect(
                     color = if (played) Nook.Ember else fg.copy(alpha = 0.35f),
@@ -501,6 +592,8 @@ private fun Composer(
     onCamera: () -> Unit,
     onFile: () -> Unit,
     onVoice: () -> Unit,
+    recordingSeconds: Int?,
+    onCancelRecording: () -> Unit,
 ) {
     val rotation by animateFloatAsState(if (trayOpen) 45f else 0f, spring(dampingRatio = 0.6f), label = "plusRot")
     Column(
@@ -520,6 +613,10 @@ private fun Composer(
                 TrayItem(NookIcons.File, stringResource(R.string.attach_file), Nook.Sea, onFile, Modifier.weight(1f))
                 TrayItem(NookIcons.Mic, stringResource(R.string.attach_voice), Nook.Bone, onVoice, Modifier.weight(1f))
             }
+        }
+        if (recordingSeconds != null) {
+            RecordingBar(recordingSeconds, onCancel = onCancelRecording, onSend = onVoice)
+            return@Column
         }
         Row(verticalAlignment = Alignment.Bottom) {
             IconCircle(
@@ -564,6 +661,34 @@ private fun Composer(
                 }
             }
         }
+    }
+}
+
+/** Replaces the input while a voice note is being recorded: cancel, a pulsing timer, and send. */
+@Composable
+private fun RecordingBar(seconds: Int, onCancel: () -> Unit, onSend: () -> Unit) {
+    val t = rememberInfiniteTransition(label = "rec")
+    val pulse by t.animateFloat(0.35f, 1f, infiniteRepeatable(tween(700), androidx.compose.animation.core.RepeatMode.Reverse), label = "pulse")
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        IconCircle(NookIcons.Close, stringResource(R.string.recording_cancel), onCancel, size = 48.dp)
+        Spacer(Modifier.width(8.dp))
+        Row(
+            Modifier
+                .weight(1f)
+                .height(48.dp)
+                .clip(RoundedCornerShape(24.dp))
+                .background(Nook.Ink2)
+                .border(1.dp, Nook.Line, RoundedCornerShape(24.dp))
+                .padding(horizontal = 18.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Box(Modifier.size(10.dp).graphicsLayer { alpha = pulse }.clip(CircleShape).background(Nook.Danger))
+            Spacer(Modifier.width(10.dp))
+            Text(stringResource(R.string.recording), style = MaterialTheme.typography.bodyLarge, color = Nook.Bone, modifier = Modifier.weight(1f))
+            Text(Format.duration(seconds), style = MaterialTheme.typography.labelLarge, color = Nook.Mist)
+        }
+        Spacer(Modifier.width(8.dp))
+        IconCircle(NookIcons.Send, stringResource(R.string.send), onSend, size = 48.dp, background = Nook.Ember, tint = Nook.Ink, bordered = false)
     }
 }
 

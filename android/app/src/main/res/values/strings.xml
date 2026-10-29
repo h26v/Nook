@@ -137,4 +137,6 @@
     <string name="coming_soon">Available once the server is connected</string>
     <string name="error_network">Can\'t reach the server. Check your connection.</string>
     <string name="not_sent">Not sent</string>
+    <string name="recording">Recording</string>
+    <string name="recording_cancel">Cancel recording</string>
 </resources>

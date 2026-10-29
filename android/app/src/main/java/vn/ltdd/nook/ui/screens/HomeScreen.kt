@@ -105,7 +105,8 @@ fun HomeScreen(app: AppViewModel, repository: ChatRepository) {
 
 @Composable
 private fun ChatPane(id: String, app: AppViewModel, repository: ChatRepository, showBack: Boolean) {
-    val vm: ChatViewModel = viewModel(key = "chat-$id") { ChatViewModel(repository, id) }
+    val media = vn.ltdd.nook.ui.LocalAppServices.current.attachments
+    val vm: ChatViewModel = viewModel(key = "chat-$id") { ChatViewModel(repository, id, media) }
     ChatScreen(
         viewModel = vm,
         showBack = showBack,
@@ -158,14 +159,14 @@ private fun TabPane(
                 selectedId = openChatId,
                 onQuery = inboxVm::onQuery,
                 onOpen = app::openChat,
-                onOpenPerson = { app.openChat(repository.openDirect(it.id)) },
+                onOpenPerson = { app.openDirect(it.id) },
                 onNewChat = { app.navigate(Screen.NewChat) },
                 onNewGroup = { app.navigate(Screen.NewGroup) },
                 bottomPadding = DockSpace,
             )
             1 -> ContactsTab(
                 contacts = contactIds.mapNotNull { users[it] },
-                onOpenPerson = { app.openChat(repository.openDirect(it.id)) },
+                onOpenPerson = { app.openDirect(it.id) },
                 onAdd = { app.navigate(Screen.NewChat) },
                 bottomPadding = DockSpace,
             )

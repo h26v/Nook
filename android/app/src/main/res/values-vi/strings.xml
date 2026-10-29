@@ -133,4 +133,6 @@
     <string name="coming_soon">Có khi kết nối máy chủ</string>
     <string name="error_network">Không kết nối được máy chủ. Kiểm tra mạng nhé.</string>
     <string name="not_sent">Chưa gửi được</string>
+    <string name="recording">Đang ghi âm</string>
+    <string name="recording_cancel">Huỷ ghi âm</string>
 </resources>
