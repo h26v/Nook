@@ -7,6 +7,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import vn.ltdd.nook.call.CallManager
 import vn.ltdd.nook.data.ChatRepository
 
 /** Top-level screens. The open conversation is not one of them; see [AppViewModel.openChatId]. */
@@ -16,7 +17,16 @@ sealed interface Screen {
     data object Home : Screen
     data object NewChat : Screen
     data object NewGroup : Screen
-    data class Call(val conversationId: String, val video: Boolean) : Screen
+    /**
+     * [incomingCallId] is set when the screen answers an incoming call. [id] is unique per opened call screen,
+     * so its ViewModel key stays the same through rotation and exit animations but differs between calls.
+     */
+    data class Call(
+        val conversationId: String,
+        val video: Boolean,
+        val incomingCallId: String? = null,
+        val id: String = java.util.UUID.randomUUID().toString(),
+    ) : Screen
     data object EditProfile : Screen
 }
 
@@ -27,7 +37,7 @@ sealed interface Screen {
  * Keeping "which chat is open" outside the stack lets one state render two ways:
  * full-screen chat in portrait, or a right-hand pane next to the list in landscape.
  */
-class AppViewModel(private val repository: ChatRepository) : ViewModel() {
+class AppViewModel(private val repository: ChatRepository, private val calls: CallManager? = null) : ViewModel() {
 
     private val _stack = MutableStateFlow<List<Screen>>(listOf(Screen.Welcome))
     val stack: StateFlow<List<Screen>> = _stack.asStateFlow()
@@ -51,6 +61,16 @@ class AppViewModel(private val repository: ChatRepository) : ViewModel() {
                 }
             }
         }
+        // An incoming call opens the call screen on top of whatever is showing.
+        calls?.let { manager ->
+            viewModelScope.launch {
+                manager.incoming.collect { call ->
+                    if (call == null || repository.currentUser.value == null) return@collect
+                    if (_stack.value.any { it is Screen.Call }) return@collect
+                    navigate(Screen.Call(call.conversationId, call.video, call.callId))
+                }
+            }
+        }
     }
 
     fun navigate(screen: Screen) = _stack.update { it + screen }
@@ -67,6 +87,11 @@ class AppViewModel(private val repository: ChatRepository) : ViewModel() {
         _tab.value = 0
         // Opening a chat from the "new chat" screen returns to Home so the chat is visible.
         _stack.update { stack -> stack.takeWhile { it != Screen.Home } + Screen.Home }
+    }
+
+    /** Opens the direct chat with [userId], creating it on the server first if needed. */
+    fun openDirect(userId: String) {
+        viewModelScope.launch { runCatching { repository.openDirect(userId) }.onSuccess(::openChat) }
     }
 
     fun closeChat() {

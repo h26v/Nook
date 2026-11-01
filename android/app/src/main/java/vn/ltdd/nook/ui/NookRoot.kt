@@ -33,7 +33,8 @@ import vn.ltdd.nook.ui.theme.Nook
 
 @Composable
 fun NookRoot(repository: ChatRepository) {
-    val app: AppViewModel = viewModel { AppViewModel(repository) }
+    val services = LocalAppServices.current
+    val app: AppViewModel = viewModel { AppViewModel(repository, services.calls) }
     val stack by app.stack.collectAsStateWithLifecycle()
     val openChatId by app.openChatId.collectAsStateWithLifecycle()
     val tab by app.tab.collectAsStateWithLifecycle()
@@ -71,8 +72,8 @@ fun NookRoot(repository: ChatRepository) {
                     NewGroupScreen(vm, onBack = { app.back() }, onCreated = app::openChat)
                 }
                 is Screen.Call -> {
-                    val vm: CallViewModel = viewModel(key = "call-${screen.conversationId}-${screen.video}-${stack.size}") {
-                        CallViewModel(repository, screen.conversationId, screen.video)
+                    val vm: CallViewModel = viewModel(key = "call-${screen.id}") {
+                        CallViewModel(repository, screen.conversationId, screen.video, services.calls, screen.incomingCallId)
                     }
                     CallScreen(vm, repository, onEnd = { app.back() })
                 }

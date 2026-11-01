@@ -135,4 +135,10 @@
     <string name="not_sent">Chưa gửi được</string>
     <string name="recording">Đang ghi âm</string>
     <string name="recording_cancel">Huỷ ghi âm</string>
+    <string name="call_incoming_voice">Cuộc gọi thoại đến</string>
+    <string name="call_incoming_video">Cuộc gọi video đến</string>
+    <string name="call_accept">Nghe</string>
+    <string name="call_decline">Từ chối</string>
+    <string name="call_connecting">Đang kết nối</string>
+    <string name="call_ended">Cuộc gọi đã kết thúc</string>
 </resources>

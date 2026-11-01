@@ -38,6 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -53,6 +54,11 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import android.Manifest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.viewinterop.AndroidView
 import vn.ltdd.nook.R
 import vn.ltdd.nook.data.ChatRepository
 import vn.ltdd.nook.ui.Format
@@ -67,42 +73,6 @@ import vn.ltdd.nook.ui.members
 import vn.ltdd.nook.ui.theme.Nook
 import vn.ltdd.nook.ui.title
 
-data class CallUiState(
-    val connected: Boolean = false,
-    val seconds: Int = 0,
-    val muted: Boolean = false,
-    val speaker: Boolean = false,
-    val cameraOn: Boolean = true,
-)
-
-/**
- * Call UI (the creative feature). The real connection will use WebRTC with signaling over
- * the back end's WebSocket; this build simulates ringing then connecting to build and demo the UI.
- * The timer lives in the ViewModel, so rotation does not reset the call duration.
- */
-class CallViewModel(private val repository: ChatRepository, val conversationId: String, val video: Boolean) : ViewModel() {
-    private val _state = MutableStateFlow(CallUiState(cameraOn = video))
-    val state: StateFlow<CallUiState> = _state.asStateFlow()
-
-    private val ticker = viewModelScope.launch {
-        delay(2600)
-        _state.update { it.copy(connected = true) }
-        while (true) {
-            delay(1000)
-            _state.update { it.copy(seconds = it.seconds + 1) }
-        }
-    }
-
-    fun toggleMute() = _state.update { it.copy(muted = !it.muted) }
-    fun toggleSpeaker() = _state.update { it.copy(speaker = !it.speaker) }
-    fun toggleCamera() = _state.update { it.copy(cameraOn = !it.cameraOn) }
-
-    fun end() {
-        ticker.cancel()
-        repository.logCall(conversationId, video, _state.value.seconds)
-    }
-}
-
 @Composable
 fun CallScreen(viewModel: CallViewModel, repository: ChatRepository, onEnd: () -> Unit) {
     val ui by viewModel.state.collectAsStateWithLifecycle()
@@ -112,18 +82,31 @@ fun CallScreen(viewModel: CallViewModel, repository: ChatRepository, onEnd: () -
     val conv = conversations.firstOrNull { it.id == viewModel.conversationId } ?: return
     val meId = me?.id ?: "me"
     val members = conv.members(users, meId)
+    val surfaces = viewModel.videoSurfaces
+    val realRemoteVideo = surfaces != null && ui.remoteVideo
     val showVideo = viewModel.video && ui.connected
-    val hangUp = {
-        viewModel.end()
-        onEnd()
-    }
+    val incoming = ui.phase == CallPhase.Incoming
+    // Navigation happens only here, so a hang-up from either side leaves the screen exactly once.
+    LaunchedEffect(ui.phase) { if (viewModel.consumeEnded()) onEnd() }
+    val hangUp = { viewModel.end() }
     BackHandler(onBack = hangUp)
+
+    val askPermissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        viewModel.onPermissions(result.values.all { it })
+    }
+    LaunchedEffect(ui.needsPermissions) {
+        if (ui.needsPermissions) {
+            val perms = if (viewModel.video) arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA) else arrayOf(Manifest.permission.RECORD_AUDIO)
+            askPermissions.launch(perms)
+        }
+    }
 
     Box(Modifier.fillMaxSize().background(Nook.Ink)) {
         if (showVideo) {
-            // The other person's (simulated) video fills the screen.
+            // The other person's video fills the screen (generated art when simulated or before frames arrive).
             GradientArt(conv.hue, Modifier.fillMaxSize())
-            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.25f)))
+            if (realRemoteVideo) VideoView(surfaces!!, local = false, Modifier.fillMaxSize())
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0f to Color.Black.copy(alpha = 0.35f), 0.3f to Color.Transparent, 0.75f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.45f))))
         } else {
             MeshBackground(
                 Modifier.fillMaxSize(),
@@ -137,7 +120,7 @@ fun CallScreen(viewModel: CallViewModel, repository: ChatRepository, onEnd: () -
             Column(Modifier.fillMaxSize().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 if (!showVideo) {
                     Spacer(Modifier.weight(if (wide) 0.3f else 0.6f))
-                    RingingAvatar(members, conv.isGroup, ringing = !ui.connected, size = if (wide) 96.dp else 132.dp)
+                    RingingAvatar(members, conv.isGroup, ringing = !ui.connected && ui.phase != CallPhase.Ended, size = if (wide) 96.dp else 132.dp)
                     Spacer(Modifier.height(if (wide) 16.dp else 28.dp))
                 }
                 Text(
@@ -148,14 +131,25 @@ fun CallScreen(viewModel: CallViewModel, repository: ChatRepository, onEnd: () -
                     maxLines = 2,
                 )
                 Spacer(Modifier.height(8.dp))
-                AnimatedContent(ui.connected, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "callStatus") { connected ->
+                AnimatedContent(ui.phase, transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "callStatus") { phase ->
                     Text(
-                        if (connected) Format.duration(ui.seconds) else stringResource(R.string.calling) + "...",
+                        when (phase) {
+                            CallPhase.Connected -> Format.duration(ui.seconds)
+                            CallPhase.Incoming -> stringResource(if (viewModel.video) R.string.call_incoming_video else R.string.call_incoming_voice)
+                            CallPhase.Connecting -> stringResource(R.string.call_connecting) + "..."
+                            CallPhase.Ended -> stringResource(R.string.call_ended)
+                            CallPhase.Calling -> stringResource(R.string.calling) + "..."
+                        },
                         style = MaterialTheme.typography.titleMedium,
                         color = Nook.Bone.copy(alpha = 0.7f),
                     )
                 }
                 Spacer(Modifier.weight(1f))
+                if (incoming) {
+                    IncomingControls(onAccept = viewModel::accept, onDecline = viewModel::decline)
+                    Spacer(Modifier.height(8.dp))
+                    return@Column
+                }
                 Row(
                     Modifier
                         .clip(RoundedCornerShape(percent = 50))
@@ -184,7 +178,7 @@ fun CallScreen(viewModel: CallViewModel, repository: ChatRepository, onEnd: () -
 
             // Self view sits bottom-right, just above the controls, so it never covers the name.
             AnimatedVisibility(
-                visible = viewModel.video && ui.cameraOn,
+                visible = viewModel.video && ui.cameraOn && !incoming,
                 enter = fadeIn() + scaleIn(initialScale = 0.8f),
                 exit = fadeOut(),
                 modifier = Modifier.align(Alignment.BottomEnd).padding(end = 20.dp, bottom = 128.dp),
@@ -197,9 +191,42 @@ fun CallScreen(viewModel: CallViewModel, repository: ChatRepository, onEnd: () -
                 ) {
                     GradientArt(me?.hue ?: 20f, Modifier.fillMaxSize())
                     Avatar(me, 40.dp, Modifier.align(Alignment.Center), showPresence = false)
+                    if (surfaces != null && viewModel.hasLocalVideo) VideoView(surfaces, local = true, Modifier.fillMaxSize())
                 }
             }
         }
+    }
+}
+
+/** Hosts a WebRTC renderer. The view is released when it leaves the screen (rotation creates a new one). */
+@Composable
+private fun VideoView(surfaces: vn.ltdd.nook.call.VideoSurfaces, local: Boolean, modifier: Modifier) {
+    AndroidView(
+        factory = { context -> surfaces.createView(context, local) },
+        onRelease = { view -> surfaces.releaseView(view) },
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun IncomingControls(onAccept: () -> Unit, onDecline: () -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(56.dp), verticalAlignment = Alignment.CenterVertically) {
+        RoundAction(NookIcons.PhoneEnd, stringResource(R.string.call_decline), Nook.Danger, onDecline)
+        RoundAction(NookIcons.Phone, stringResource(R.string.call_accept), Nook.Sea, onAccept)
+    }
+}
+
+@Composable
+private fun RoundAction(icon: ImageVector, label: String, color: Color, onClick: () -> Unit) {
+    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(
+            Modifier.size(72.dp).clip(CircleShape).background(color).pressable(onClick = onClick),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, label, tint = Color.White, modifier = Modifier.size(30.dp))
+        }
+        Spacer(Modifier.height(10.dp))
+        Text(label, style = MaterialTheme.typography.labelLarge, color = Nook.Bone)
     }
 }
 
