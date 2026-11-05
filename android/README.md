@@ -1,6 +1,7 @@
 # Nook (Android chat app)
 
-Front end for the final project of the Android Mobile Programming course. This build runs on **in-memory mock data** (`FakeChatRepository`) and is not connected to a back end yet.
+Android client for the final project of the Android Mobile Programming course (Kotlin, Jetpack Compose).
+It runs against the Ktor back end in [`../backend`](../backend/README.md), or fully offline on in-memory demo data.
 
 ## Running it
 
@@ -13,38 +14,109 @@ Front end for the final project of the Android Mobile Programming course. This b
 ```
 
 - The APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
-- Demo account: `0901 234 567` / `123456`. To demo "add a user by phone number", search for `0888 999 000`.
+- Demo account: `0901 234 567` / `123456`. To demo "add a user by phone number", look up `0888 999 000`.
+
+### Choosing the back end
+
+The back end is picked at build time with two Gradle properties. Put them in `local.properties`, in `gradle.properties`, or pass them with `-P`.
+
+| Property | Values | Default |
+|---|---|---|
+| `nook.backend` | `fake` (in-memory demo data, works offline) or `remote` (the Ktor server) | `fake` |
+| `nook.serverUrl` | Base URL of the server | `http://10.0.2.2:8080` (the host machine, seen from the Android emulator) |
+
+```bash
+# Android Studio emulator, server running on the same computer
+./gradlew :app:assembleDebug -Pnook.backend=remote
+
+# LDPlayer or a USB phone: forward the ports, then use localhost
+adb reverse tcp:8080 tcp:8080
+adb reverse tcp:9000 tcp:9000   # only when the server stores files in MinIO
+./gradlew :app:assembleDebug -Pnook.backend=remote -Pnook.serverUrl=http://localhost:8080
+
+# A phone on the same Wi-Fi, or the deployed demo server
+./gradlew :app:assembleDebug -Pnook.backend=remote -Pnook.serverUrl=http://192.168.1.20:8080
+```
+
+The fake back end keeps every screen working without a server, and the unit tests use it.
+In fake mode attachments are shown from the device and calls are simulated.
+
+### Release APK
+
+Release builds are signed with a key described in `android/keystore.properties`. **Never commit the keystore or this file** (both are in `.gitignore`).
+
+1. Create a key once (keep the `.jks` file and its password safe; every update must be signed with the same key):
+
+   ```bash
+   keytool -genkeypair -v -keystore nook-release.jks -alias nook -keyalg RSA -keysize 2048 -validity 10000
+   ```
+
+2. Create `android/keystore.properties`:
+
+   ```properties
+   storeFile=nook-release.jks
+   storePassword=<the store password>
+   keyAlias=nook
+   keyPassword=<the key password>
+   ```
+
+3. Build (add `-Pnook.backend=remote -Pnook.serverUrl=...` for an APK that talks to the server):
+
+   ```bash
+   ./gradlew :app:assembleRelease
+   ```
+
+The signed APK is `app/build/outputs/apk/release/app-release.apk`. Without `keystore.properties`, release builds fall back to the debug key so CI still builds.
+The APK is about 55 MB because WebRTC ships native libraries for four CPU types.
 
 ## Rubric mapping
 
 | Criterion | Where in the code |
 |---|---|
-| Direct and group chat | `ui/screens/ChatScreen.kt`, `ChatViewModel.kt` |
+| Direct and group chat | `ui/screens/ChatScreen.kt`, `ChatViewModel.kt`; realtime in `data/remote/RemoteChatRepository.kt` |
 | Search (diacritic-insensitive) | `InboxViewModel.kt` (`SearchText`) |
-| Add users by phone number | `data/PhoneNumbers.kt`, `ui/screens/PeopleScreens.kt` |
-| Account management | Sign in and sign up (`AuthScreen.kt`), edit profile, sign out (`Tabs.kt`, `PeopleScreens.kt`) |
+| Add users by phone number | `data/PhoneNumbers.kt`, `ui/screens/PeopleScreens.kt`, server `GET /users/lookup` |
+| Account management | Sign in and sign up (`AuthScreen.kt`), edit profile, sign out (`Tabs.kt`, `PeopleScreens.kt`); tokens in DataStore (`data/remote/TokenStore.kt`) |
 | Multiple languages | `res/values` (EN), `res/values-vi` (VI), switchable in-app via `components/Language.kt` |
-| Multimedia and files | Photo, file and voice messages in `ChatScreen.kt` (simulated until the back end handles uploads) |
-| Screen rotation | State lives in ViewModels. Screens wider than 720dp switch to a two-pane layout (`HomeScreen.kt`) |
-| Creative feature: calls | `CallScreen.kt` (voice and video call UI; the real connection is planned on WebRTC) |
-| Unit tests | `app/src/test`: 22 tests for PhoneNumbers, the repository and the ViewModels |
+| Multimedia and files | Photo picker, camera, documents and voice notes (`media/Media.kt`), uploaded with presigned URLs, shown with Coil and played with ExoPlayer (`ChatScreen.kt`) |
+| Screen rotation | State lives in ViewModels. Screens wider than 720dp switch to a two-pane layout (`HomeScreen.kt`); calls and recordings survive rotation |
+| Creative feature: calls | 1-1 voice and video calls over WebRTC (`call/WebRtcCallEngine.kt`), signaling over the WebSocket, incoming call screen (`CallScreen.kt`, `CallViewModel.kt`, `call/CallManager.kt`) |
+| Unit tests | `app/src/test`: 43 tests for PhoneNumbers, both repositories (MockWebServer), mappers and the ViewModels, including calls |
 
 ## Architecture
 
 - **UI:** Jetpack Compose + Material 3, following MVVM.
   - Each screen has a ViewModel that exposes state as `StateFlow`.
-- **Data:** the `ChatRepository` interface.
-  - The current implementation is `FakeChatRepository`.
-  - Once the back end exists, add an implementation that calls REST + WebSocket and swap it in `NookApplication`.
+- **Data:** the `ChatRepository` interface, with two implementations chosen in `NookApplication`:
+  - `FakeChatRepository`: in-memory demo data.
+  - `RemoteChatRepository`: Retrofit for REST, an OkHttp WebSocket for pushed events (`message.new`, `message.status`, `typing`, `presence`, `call.*`).
+    Sends are optimistic: a message appears at once and is replaced by the server copy, matched on `clientId`.
+    A 401 triggers one token refresh (`TokenAuthenticator`), and the socket reconnects with backoff and catches up.
+- **Media:** `AttachmentSource` reads picked files (photos are resized to 1600 px and EXIF-rotated) and records voice notes with `MediaRecorder`.
+  `VoicePlayer` is one shared ExoPlayer.
+- **Calls:** `CallManager` watches signaling app-wide (incoming calls, "busy", early ICE candidates).
+  `CallViewModel` drives one call through a `CallEngine`; `WebRtcCallEngine` uses `stream-webrtc-android` with Google's public STUN server.
 - **Navigation:** the screen stack lives in `AppViewModel`.
   - The open chat is separate state (`openChatId`), so the same state renders as either a single-pane or a two-pane layout.
 - **Font:** Be Vietnam Pro (SIL OFL), downloaded from github.com/google/fonts. It fully supports Vietnamese diacritics.
+
+## Testing on LDPlayer
+
+LDPlayer works through its bundled `adb.exe` (or the SDK's `adb`). Notes from the QA pass:
+
+- `adb reverse` works, so the app can use `http://localhost:8080`.
+- Before Android 13 the app uses the regular content picker for photos: the Photo Picker backport needs a Google Play services update that stalls on LDPlayer.
+- LDPlayer ignores `settings put system user_rotation`. To test landscape, run `adb shell wm size 1080x1920` and undo it with `adb shell wm size reset`.
+- To test calls with a single emulator, use `backend/tools/callpeer.py`: a headless second phone that signs in as another demo user and answers or places a real WebRTC call (see `backend/README.md`).
+
+Screenshots of every feature, in both languages and both orientations, are in [`docs/screenshots`](../docs/screenshots/README.md).
 
 ## AI usage disclosure
 
 As required by the assignment, the team discloses the following:
 
 - All UI code in this directory (design system, screens, `FakeChatRepository`, unit tests) was written with help from the AI assistant **Claude (Anthropic)** during a working session on 2026-11-10.
+- The remote data layer (`data/remote`), media (`media/`), calls (`call/`, `CallViewModel.kt`), the back end (`../backend`), the CI workflow and the related tests were written with help from **Claude (Anthropic)** during a working session on 2026-11-11.
 - Whoever merges each part must understand it and be able to explain it during the oral defense. The team fills in the table below when assigning work:
 
 | Part | Member responsible for explaining it |
@@ -55,3 +127,6 @@ As required by the assignment, the team discloses the following:
 | Chat screen, attachments | _name_ |
 | Calls, landscape layout | _name_ |
 | Unit tests | _name_ |
+| Back end (`../backend`) | _name_ |
+| Remote data layer and media (`data/remote`, `media/`) | _name_ |
+| WebRTC calls (`call/`) and CI | _name_ |
