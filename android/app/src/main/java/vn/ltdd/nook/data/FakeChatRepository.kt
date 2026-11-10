@@ -1,0 +1,255 @@
+package vn.ltdd.nook.data
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+/**
+ * In-memory mock data source used to build and demo the UI before the back end exists.
+ * Simulates typing indicators and auto-replies so the chat screen feels alive.
+ *
+ * @param scope scope for simulated work (auto-replies, message status changes).
+ * @param simulateReplies disabled in unit tests so results do not depend on timing.
+ */
+class FakeChatRepository(
+    private val scope: CoroutineScope,
+    private val now: () -> Long = System::currentTimeMillis,
+    private val simulateReplies: Boolean = true,
+) : ChatRepository {
+
+    private val minute = 60_000L
+    private var idCounter = 1000
+
+    private fun nextId(prefix: String) = "$prefix${idCounter++}"
+
+    private val me = User("me", "Hoàng Dương", "+84901234567", "Android dev, thích cà phê sữa đá.", hue = 22f, online = true)
+
+    private val seedUsers = listOf(
+        me,
+        User("u1", "Nguyễn Minh Anh", "+84912345678", "Đang chạy deadline", hue = 12f, online = true),
+        User("u2", "Trần Bảo Ngọc", "+84987654321", "Thiết kế giao diện", hue = 275f),
+        User("u3", "Lê Quốc Huy", "+84933221100", "Back end, Ktor, Postgres", hue = 165f, online = true),
+        User("u4", "Phạm Thu Hà", "+84977001122", hue = 330f),
+        User("u5", "Võ Gia Bảo", "+84966554433", "Tester bất đắc dĩ", hue = 205f),
+        User("u6", "Đặng Khánh Linh", "+84355667788", hue = 45f, online = true),
+        User("u7", "Bùi Tuấn Kiệt", "+84702223344", hue = 120f),
+        // Not in contacts yet: used to demo "add a user by phone number".
+        User("u8", "Hồ Ngọc Trâm", "+84888999000", "Mới dùng Nook", hue = 300f),
+    )
+
+    /** Demo passwords keyed by phone number (only ever held in memory by this mock). */
+    private val passwords = mutableMapOf("+84901234567" to "123456")
+
+    private val _currentUser = MutableStateFlow<User?>(null)
+    override val currentUser: StateFlow<User?> = _currentUser.asStateFlow()
+
+    private val _users = MutableStateFlow(seedUsers.associateBy { it.id })
+    override val users: StateFlow<Map<String, User>> = _users.asStateFlow()
+
+    private val _contactIds = MutableStateFlow(setOf("u1", "u2", "u3", "u4", "u5", "u6", "u7"))
+    override val contactIds: StateFlow<Set<String>> = _contactIds.asStateFlow()
+
+    private val _messages = MutableStateFlow<Map<String, List<Message>>>(emptyMap())
+    private val _conversations = MutableStateFlow<List<Conversation>>(emptyList())
+    override val conversations: StateFlow<List<Conversation>> = _conversations.asStateFlow()
+
+    private val _calls = MutableStateFlow<List<CallLog>>(emptyList())
+    override val calls: StateFlow<List<CallLog>> = _calls.asStateFlow()
+
+    init {
+        seed()
+    }
+
+    private fun msg(conv: String, from: String, body: MessageBody, minutesAgo: Long, status: MessageStatus = MessageStatus.Seen) =
+        Message(nextId("m"), conv, from, body, now() - minutesAgo * minute, status)
+
+    private fun text(conv: String, from: String, text: String, minutesAgo: Long) =
+        msg(conv, from, MessageBody.Text(text), minutesAgo)
+
+    private fun seed() {
+        val threads = mapOf(
+            "c1" to listOf(
+                text("c1", "u1", "Tối nay nhóm mình chốt màn hình chat nhé?", 190),
+                text("c1", "me", "Ok, mình đang làm phần bubble với thanh nhập tin.", 185),
+                msg("c1", "u1", MessageBody.Photo(hue = 18f, aspect = 1.4f, caption = "Bản phác thảo hôm qua"), 182),
+                text("c1", "me", "Đẹp đó. Thêm chế độ xoay ngang hai cột nữa là đủ ý rubric.", 180),
+                msg("c1", "me", MessageBody.FileDoc("rubric-do-an.pdf", 294_600), 179),
+                msg("c1", "u1", MessageBody.Voice(14), 12),
+                text("c1", "u1", "Mai 9h demo thử với thầy được không?", 6),
+            ),
+            "c2" to listOf(
+                text("c2", "u3", "API đăng nhập bằng số điện thoại xong rồi, trả JWT.", 240),
+                text("c2", "u5", "Mình viết unit test cho PhoneNumbers luôn.", 230),
+                text("c2", "me", "Tuyệt. Mình nối giao diện vào repository sau.", 225),
+                msg("c2", "u1", MessageBody.Photo(hue = 200f, aspect = 0.8f), 60),
+                text("c2", "u3", "Nhớ khai báo phần dùng AI trong README nha cả nhóm.", 25),
+            ),
+            "c3" to listOf(
+                text("c3", "me", "Bảng màu mới ổn chưa Ngọc?", 400),
+                text("c3", "u2", "Ember trên nền mực nhìn sang lắm. Giữ nhé.", 395),
+                msg("c3", "u2", MessageBody.Photo(hue = 275f, aspect = 1.0f, caption = "Moodboard"), 390),
+            ),
+            "c4" to listOf(
+                text("c4", "u6", "Thứ Bảy này ai đi cà phê không?", 1500),
+                text("c4", "u4", "Mình! Quán cũ ở Phan Xích Long nhé.", 1490),
+                text("c4", "u2", "Cho mình một slot", 1480),
+            ),
+            "c5" to listOf(text("c5", "u3", "Server deploy xong rồi, link trong nhóm.", 2900)),
+            "c6" to listOf(text("c6", "me", "Cảm ơn Hà nhiều nha!", 4300)),
+            "c7" to listOf(msg("c7", "u6", MessageBody.Voice(42), 5800)),
+            "c8" to listOf(text("c8", "u7", "Gửi mình file báo cáo bản mới nhất với.", 9000)),
+        )
+        _messages.value = threads
+
+        fun last(id: String) = threads[id]?.lastOrNull()
+        _conversations.value = listOf(
+            Conversation("c1", listOf("me", "u1"), isGroup = false, pinned = true, unread = 2, lastMessage = last("c1"), hue = 12f),
+            Conversation("c2", listOf("me", "u1", "u3", "u5"), isGroup = true, title = "Đồ án LTDD", pinned = true, unread = 5, lastMessage = last("c2"), hue = 200f),
+            Conversation("c3", listOf("me", "u2"), isGroup = false, pinned = true, lastMessage = last("c3"), hue = 275f),
+            Conversation("c4", listOf("me", "u2", "u4", "u6"), isGroup = true, title = "Cà phê thứ Bảy", lastMessage = last("c4"), hue = 35f),
+            Conversation("c5", listOf("me", "u3"), isGroup = false, lastMessage = last("c5"), hue = 165f),
+            Conversation("c6", listOf("me", "u4"), isGroup = false, lastMessage = last("c6"), hue = 330f),
+            Conversation("c7", listOf("me", "u6"), isGroup = false, unread = 1, lastMessage = last("c7"), hue = 45f),
+            Conversation("c8", listOf("me", "u7"), isGroup = false, lastMessage = last("c8"), hue = 120f),
+        )
+        _calls.value = listOf(
+            CallLog("k1", "c1", CallDirection.Incoming, video = true, at = now() - 50 * minute, durationSec = 754),
+            CallLog("k2", "c3", CallDirection.Missed, video = false, at = now() - 300 * minute, durationSec = 0),
+            CallLog("k3", "c2", CallDirection.Outgoing, video = true, at = now() - 1600 * minute, durationSec = 2310),
+            CallLog("k4", "c6", CallDirection.Outgoing, video = false, at = now() - 3000 * minute, durationSec = 95),
+            CallLog("k5", "c5", CallDirection.Missed, video = true, at = now() - 7000 * minute, durationSec = 0),
+        )
+    }
+
+    override fun messages(conversationId: String): Flow<List<Message>> =
+        _messages.map { it[conversationId].orEmpty() }
+
+    override suspend fun signIn(phone: String, password: String): AuthResult {
+        val e164 = PhoneNumbers.normalizeVn(phone) ?: return AuthResult.InvalidPhone
+        val user = _users.value.values.firstOrNull { it.phone == e164 }
+        if (user == null || passwords[e164] != password) return AuthResult.WrongCredentials
+        _currentUser.value = user
+        return AuthResult.Success(user)
+    }
+
+    override suspend fun signUp(name: String, phone: String, password: String): AuthResult {
+        val e164 = PhoneNumbers.normalizeVn(phone) ?: return AuthResult.InvalidPhone
+        if (passwords.containsKey(e164)) return AuthResult.PhoneTaken
+        // Mock only: a new account takes over the "me" seed data so the demo has conversations.
+        val user = me.copy(name = name.trim(), phone = e164, bio = "")
+        passwords[e164] = password
+        _users.update { it + (user.id to user) }
+        _currentUser.value = user
+        return AuthResult.Success(user)
+    }
+
+    override fun signOut() {
+        _currentUser.value = null
+    }
+
+    override suspend fun send(conversationId: String, body: MessageBody) {
+        val meId = _currentUser.value?.id ?: me.id
+        val message = Message(nextId("m"), conversationId, meId, body, now(), MessageStatus.Sending)
+        appendMessage(message)
+        if (!simulateReplies) {
+            setStatus(conversationId, message.id, MessageStatus.Sent)
+            return
+        }
+        scope.launch {
+            delay(450)
+            setStatus(conversationId, message.id, MessageStatus.Sent)
+            simulateReply(conversationId, message.id)
+        }
+    }
+
+    private val cannedReplies = listOf(
+        "Ok luôn!",
+        "Nghe hợp lý đó.",
+        "Để mình xem rồi báo lại nhé.",
+        "Haha, chuẩn.",
+        "Gửi mình thêm chi tiết với?",
+        "Tuyệt vời, cảm ơn nha.",
+    )
+    private var replyIndex = 0
+
+    private suspend fun simulateReply(conversationId: String, replyTo: String) {
+        val conv = _conversations.value.firstOrNull { it.id == conversationId } ?: return
+        val responder = conv.memberIds.firstOrNull { it != "me" } ?: return
+        delay(700)
+        setStatus(conversationId, replyTo, MessageStatus.Seen)
+        updateConversation(conversationId) { it.copy(typingUserId = responder) }
+        delay(1600)
+        updateConversation(conversationId) { it.copy(typingUserId = null) }
+        val text = cannedReplies[replyIndex++ % cannedReplies.size]
+        appendMessage(Message(nextId("m"), conversationId, responder, MessageBody.Text(text), now()))
+    }
+
+    private fun appendMessage(message: Message) {
+        _messages.update { all -> all + (message.conversationId to (all[message.conversationId].orEmpty() + message)) }
+        updateConversation(message.conversationId) { it.copy(lastMessage = message) }
+    }
+
+    private fun setStatus(conversationId: String, messageId: String, status: MessageStatus) {
+        _messages.update { all ->
+            val list = all[conversationId].orEmpty().map { if (it.id == messageId) it.copy(status = status) else it }
+            all + (conversationId to list)
+        }
+        updateConversation(conversationId) { c ->
+            if (c.lastMessage?.id == messageId) c.copy(lastMessage = c.lastMessage.copy(status = status)) else c
+        }
+    }
+
+    private fun updateConversation(id: String, transform: (Conversation) -> Conversation) {
+        _conversations.update { list -> list.map { if (it.id == id) transform(it) else it } }
+    }
+
+    override fun markRead(conversationId: String) = updateConversation(conversationId) { it.copy(unread = 0) }
+
+    override fun togglePin(conversationId: String) = updateConversation(conversationId) { it.copy(pinned = !it.pinned) }
+
+    override fun findByPhone(e164: String): User? =
+        _users.value.values.firstOrNull { it.phone == e164 && it.id != _currentUser.value?.id }
+
+    override fun addContact(userId: String) {
+        _contactIds.update { it + userId }
+    }
+
+    override fun openDirect(userId: String): String {
+        _conversations.value.firstOrNull { !it.isGroup && userId in it.memberIds }?.let { return it.id }
+        val user = _users.value[userId]
+        val conv = Conversation(nextId("c"), listOf("me", userId), isGroup = false, hue = user?.hue ?: 20f)
+        _conversations.update { listOf(conv) + it }
+        addContact(userId)
+        return conv.id
+    }
+
+    override fun createGroup(title: String, memberIds: List<String>): String {
+        val conv = Conversation(
+            id = nextId("c"),
+            memberIds = listOf("me") + memberIds.distinct().filter { it != "me" },
+            isGroup = true,
+            title = title.trim(),
+            hue = (title.hashCode() and 0x7fffffff) % 360f,
+        )
+        _conversations.update { listOf(conv) + it }
+        return conv.id
+    }
+
+    override fun updateProfile(name: String, bio: String) {
+        val user = _currentUser.value ?: return
+        val updated = user.copy(name = name.trim().ifEmpty { user.name }, bio = bio.trim())
+        _currentUser.value = updated
+        _users.update { it + (updated.id to updated) }
+    }
+
+    override fun logCall(conversationId: String, video: Boolean, durationSec: Int) {
+        val log = CallLog(nextId("k"), conversationId, CallDirection.Outgoing, video, now(), durationSec)
+        _calls.update { listOf(log) + it }
+    }
+}
