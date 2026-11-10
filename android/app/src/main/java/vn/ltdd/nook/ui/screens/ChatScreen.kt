@@ -1,0 +1,605 @@
+package vn.ltdd.nook.ui.screens
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import vn.ltdd.nook.R
+import vn.ltdd.nook.data.Message
+import vn.ltdd.nook.data.MessageBody
+import vn.ltdd.nook.data.MessageStatus
+import vn.ltdd.nook.data.User
+import vn.ltdd.nook.ui.Format
+import vn.ltdd.nook.ui.components.Avatar
+import vn.ltdd.nook.ui.components.GradientArt
+import vn.ltdd.nook.ui.components.GroupAvatar
+import vn.ltdd.nook.ui.components.IconCircle
+import vn.ltdd.nook.ui.components.NookIcons
+import vn.ltdd.nook.ui.components.pressable
+import vn.ltdd.nook.ui.members
+import vn.ltdd.nook.ui.theme.Nook
+import vn.ltdd.nook.ui.title
+
+@Composable
+fun ChatScreen(
+    viewModel: ChatViewModel,
+    showBack: Boolean,
+    onBack: () -> Unit,
+    onCall: (video: Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val draft by viewModel.draft.collectAsStateWithLifecycle()
+    val conv = state.conversation
+    val listState = rememberLazyListState()
+    var trayOpen by rememberSaveable { mutableStateOf(false) }
+
+    // Reversed list (newest at index 0) keeps the view anchored to the bottom like a real chat app.
+    val reversed = remember(state.messages) { state.messages.asReversed() }
+    // Messages already present when the screen opens skip the entrance animation.
+    val initialIds = remember(viewModel.conversationId) { mutableStateOf<Set<String>?>(null) }
+    if (initialIds.value == null && state.messages.isNotEmpty()) initialIds.value = state.messages.map { it.id }.toSet()
+
+    LaunchedEffect(state.messages.size, conv?.typingUserId) {
+        viewModel.markRead()
+        if (listState.firstVisibleItemIndex <= 2) listState.animateScrollToItem(0)
+    }
+
+    Box(modifier.fillMaxSize().background(Nook.Ink)) {
+        // Very soft glow in the conversation's color at the top.
+        Canvas(Modifier.fillMaxWidth().height(260.dp)) {
+            drawRect(
+                Brush.radialGradient(
+                    listOf(vn.ltdd.nook.ui.components.hueColor(conv?.hue ?: 20f).copy(alpha = 0.16f), Color.Transparent),
+                    center = Offset(size.width * 0.15f, 0f),
+                    // Radius equals the canvas height so the glow fades out before the bottom edge instead of clipping.
+                    radius = size.height,
+                ),
+            )
+        }
+        Column(Modifier.fillMaxSize().imePadding()) {
+            ChatHeader(state, showBack, onBack, onCall)
+            BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                val bubbleMax = (maxWidth * 0.76f).coerceAtMost(520.dp)
+                LazyColumn(
+                    state = listState,
+                    reverseLayout = true,
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                ) {
+                    if (conv?.typingUserId != null) {
+                        item(key = "typing") {
+                            TypingBubble(state.users[conv.typingUserId], conv.isGroup, Modifier.animateItem())
+                        }
+                    }
+                    itemsIndexed(reversed, key = { _, m -> m.id }) { i, m ->
+                        val newer = reversed.getOrNull(i - 1)
+                        val older = reversed.getOrNull(i + 1)
+                        val mine = m.senderId == state.meId
+                        val firstOfGroup = older?.senderId != m.senderId || m.sentAt - older.sentAt > 10 * 60_000
+                        val lastOfGroup = newer?.senderId != m.senderId || newer.sentAt - m.sentAt > 10 * 60_000
+                        val isLatestMine = mine && reversed.firstOrNull { it.senderId == state.meId }?.id == m.id
+                        Column(Modifier.animateItem()) {
+                            if (older == null || !sameDay(older.sentAt, m.sentAt)) DayDivider(m.sentAt)
+                            MessageRow(
+                                message = m,
+                                sender = state.users[m.senderId],
+                                mine = mine,
+                                showSender = conv?.isGroup == true && !mine && firstOfGroup,
+                                showAvatar = conv?.isGroup == true && !mine && lastOfGroup,
+                                isGroup = conv?.isGroup == true,
+                                firstOfGroup = firstOfGroup,
+                                lastOfGroup = lastOfGroup,
+                                animateIn = initialIds.value?.contains(m.id) == false,
+                                maxWidth = bubbleMax,
+                            )
+                            if (isLatestMine) StatusLine(m.status)
+                        }
+                    }
+                    if (state.messages.isEmpty() && conv != null) {
+                        item(key = "empty") {
+                            Text(
+                                stringResource(R.string.chat_empty, conv.title(state.users, state.meId)),
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = Nook.Mist,
+                                modifier = Modifier.padding(32.dp),
+                            )
+                        }
+                    }
+                }
+            }
+            Composer(
+                draft = draft,
+                onDraft = viewModel::onDraft,
+                trayOpen = trayOpen,
+                onToggleTray = { trayOpen = !trayOpen },
+                onSend = viewModel::sendText,
+                onPhoto = { viewModel.sendPhoto(); trayOpen = false },
+                onCamera = { viewModel.sendPhoto(); trayOpen = false },
+                onFile = { viewModel.sendFile(); trayOpen = false },
+                onVoice = { viewModel.sendVoice(); trayOpen = false },
+            )
+        }
+    }
+}
+
+private fun sameDay(a: Long, b: Long): Boolean = Format.dayKey(a) == Format.dayKey(b)
+
+@Composable
+private fun ChatHeader(state: ChatState, showBack: Boolean, onBack: () -> Unit, onCall: (Boolean) -> Unit) {
+    val conv = state.conversation ?: return
+    val members = conv.members(state.users, state.meId)
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .statusBarsPadding()
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (showBack) {
+            IconCircle(NookIcons.ArrowLeft, stringResource(R.string.back), onBack)
+            Spacer(Modifier.width(10.dp))
+        }
+        if (conv.isGroup) GroupAvatar(members, 44.dp) else Avatar(members.firstOrNull(), 44.dp)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(conv.title(state.users, state.meId), style = MaterialTheme.typography.titleMedium, color = Nook.Bone, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            AnimatedContent(
+                conv.typingUserId,
+                transitionSpec = { fadeIn(tween(220, delayMillis = 90)) togetherWith fadeOut(tween(90)) },
+                label = "status",
+            ) { typing ->
+                when {
+                    typing != null -> TypingLabel()
+                    conv.isGroup -> Text(
+                        pluralStringResource(R.plurals.members, conv.memberIds.size, conv.memberIds.size),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Nook.Mist,
+                    )
+                    else -> {
+                        val online = members.firstOrNull()?.online == true
+                        Text(
+                            stringResource(if (online) R.string.online else R.string.offline),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (online) Nook.Sea else Nook.Mist,
+                        )
+                    }
+                }
+            }
+        }
+        IconCircle(NookIcons.Phone, stringResource(R.string.voice_call), { onCall(false) }, size = 42.dp)
+        Spacer(Modifier.width(8.dp))
+        IconCircle(NookIcons.Video, stringResource(R.string.video_call), { onCall(true) }, size = 42.dp)
+    }
+    Box(Modifier.fillMaxWidth().height(1.dp).background(Nook.Line.copy(alpha = 0.6f)))
+}
+
+@Composable
+private fun DayDivider(at: Long) {
+    val label = Format.dayLabel(at, stringResource(R.string.today), stringResource(R.string.yesterday))
+    Box(Modifier.fillMaxWidth().padding(vertical = 14.dp), contentAlignment = Alignment.Center) {
+        Text(
+            label,
+            style = MaterialTheme.typography.labelSmall,
+            color = Nook.Mist,
+            modifier = Modifier
+                .clip(RoundedCornerShape(percent = 50))
+                .background(Nook.Ink2)
+                .border(1.dp, Nook.Line, RoundedCornerShape(percent = 50))
+                .padding(horizontal = 12.dp, vertical = 5.dp),
+        )
+    }
+}
+
+@Composable
+private fun StatusLine(status: MessageStatus) {
+    Row(Modifier.fillMaxWidth().padding(top = 4.dp, end = 4.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+        val (icon, label, color) = when (status) {
+            MessageStatus.Sending -> Triple(NookIcons.Check, R.string.sending, Nook.Mist)
+            MessageStatus.Sent -> Triple(NookIcons.Check, R.string.sent, Nook.Mist)
+            MessageStatus.Seen -> Triple(NookIcons.CheckDouble, R.string.seen, Nook.Sea)
+        }
+        AnimatedContent(Triple(icon, label, color), transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "statusLine") { (ic, lb, col) ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(ic, null, tint = col, modifier = Modifier.size(14.dp))
+                Spacer(Modifier.width(4.dp))
+                Text(stringResource(lb), style = MaterialTheme.typography.labelSmall, color = col)
+            }
+        }
+    }
+}
+
+@Composable
+private fun MessageRow(
+    message: Message,
+    sender: User?,
+    mine: Boolean,
+    showSender: Boolean,
+    showAvatar: Boolean,
+    isGroup: Boolean,
+    firstOfGroup: Boolean,
+    lastOfGroup: Boolean,
+    animateIn: Boolean,
+    maxWidth: androidx.compose.ui.unit.Dp,
+) {
+    // New messages spring out from the sender's corner.
+    val anim = remember(message.id) { Animatable(if (animateIn) 0f else 1f) }
+    LaunchedEffect(message.id) { if (anim.value < 1f) anim.animateTo(1f, spring(dampingRatio = 0.7f, stiffness = 380f)) }
+
+    val big = 22.dp
+    val small = 6.dp
+    val shape = if (mine) {
+        RoundedCornerShape(big, if (firstOfGroup) big else small, small, big)
+    } else {
+        RoundedCornerShape(if (firstOfGroup) big else small, big, big, small)
+    }
+
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = if (firstOfGroup) 10.dp else 2.dp)
+            .graphicsLayer {
+                alpha = anim.value
+                val s = 0.82f + 0.18f * anim.value
+                scaleX = s
+                scaleY = s
+                transformOrigin = TransformOrigin(if (mine) 1f else 0f, 1f)
+                translationY = (1f - anim.value) * 30f
+            },
+        horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start,
+        verticalAlignment = Alignment.Bottom,
+    ) {
+        if (isGroup && !mine) {
+            Box(Modifier.width(36.dp)) { if (showAvatar) Avatar(sender, 28.dp, showPresence = false) }
+        }
+        Column(horizontalAlignment = if (mine) Alignment.End else Alignment.Start, modifier = Modifier.widthIn(max = maxWidth)) {
+            if (showSender) {
+                Text(
+                    sender?.shortName.orEmpty(),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = vn.ltdd.nook.ui.components.hueColor(sender?.hue ?: 0f, 0.45f, 1f),
+                    modifier = Modifier.padding(start = 12.dp, bottom = 4.dp),
+                )
+            }
+            when (val body = message.body) {
+                is MessageBody.Text -> TextBubble(body.text, message.sentAt, mine, shape)
+                is MessageBody.Photo -> PhotoBubble(body, message.sentAt, shape, maxWidth)
+                is MessageBody.FileDoc -> FileBubble(body, mine, shape)
+                is MessageBody.Voice -> VoiceBubble(body, message.id, mine, shape)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TextBubble(text: String, at: Long, mine: Boolean, shape: RoundedCornerShape) {
+    val bg = if (mine) Nook.Bone else Nook.Ink3
+    val fg = if (mine) Nook.Ink else Nook.Bone
+    Row(
+        Modifier
+            .clip(shape)
+            .background(bg)
+            .padding(start = 15.dp, end = 12.dp, top = 10.dp, bottom = 9.dp),
+        verticalAlignment = Alignment.Bottom,
+    ) {
+        Text(text, style = MaterialTheme.typography.bodyLarge, color = fg, modifier = Modifier.weight(1f, fill = false))
+        Spacer(Modifier.width(8.dp))
+        Text(Format.clock(at), style = MaterialTheme.typography.labelSmall, color = fg.copy(alpha = 0.5f))
+    }
+}
+
+@Composable
+private fun PhotoBubble(body: MessageBody.Photo, at: Long, shape: RoundedCornerShape, maxWidth: androidx.compose.ui.unit.Dp) {
+    Box(
+        Modifier
+            .width(maxWidth.coerceAtMost(250.dp))
+            .aspectRatio(body.aspect)
+            .clip(shape),
+    ) {
+        GradientArt(body.hue, Modifier.fillMaxSize())
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.55f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.55f))))
+        Row(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.Bottom) {
+            Text(body.caption, style = MaterialTheme.typography.bodyMedium, color = Color.White, modifier = Modifier.weight(1f), maxLines = 2)
+            Text(Format.clock(at), style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.75f))
+        }
+    }
+}
+
+@Composable
+private fun FileBubble(body: MessageBody.FileDoc, mine: Boolean, shape: RoundedCornerShape) {
+    val bg = if (mine) Nook.Bone else Nook.Ink3
+    val fg = if (mine) Nook.Ink else Nook.Bone
+    Row(
+        Modifier
+            .widthIn(min = 220.dp)
+            .clip(shape)
+            .background(bg)
+            .padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(46.dp).clip(RoundedCornerShape(14.dp)).background(if (mine) Nook.Ink else Nook.Ember.copy(alpha = 0.16f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(NookIcons.File, null, tint = if (mine) Nook.Bone else Nook.Ember, modifier = Modifier.size(22.dp))
+        }
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f, fill = false)) {
+            Text(body.fileName, style = MaterialTheme.typography.titleSmall, color = fg, maxLines = 1, overflow = TextOverflow.MiddleEllipsis)
+            Text(
+                "${Format.fileSize(body.sizeBytes)} · ${body.fileName.substringAfterLast('.', "").uppercase()}",
+                style = MaterialTheme.typography.bodySmall,
+                color = fg.copy(alpha = 0.6f),
+            )
+        }
+        Spacer(Modifier.width(12.dp))
+        Icon(NookIcons.Download, null, tint = fg.copy(alpha = 0.7f), modifier = Modifier.size(20.dp))
+    }
+}
+
+@Composable
+private fun VoiceBubble(body: MessageBody.Voice, id: String, mine: Boolean, shape: RoundedCornerShape) {
+    val bg = if (mine) Nook.Bone else Nook.Ink3
+    val fg = if (mine) Nook.Ink else Nook.Bone
+    var playing by remember { mutableStateOf(false) }
+    val progress = remember { Animatable(0f) }
+    LaunchedEffect(playing) {
+        if (playing) {
+            progress.snapTo(0f)
+            progress.animateTo(1f, tween(body.seconds * 1000, easing = LinearEasing))
+            playing = false
+            progress.snapTo(0f)
+        }
+    }
+    // Fake waveform, stable per message id.
+    val bars = remember(id) {
+        val r = java.util.Random(id.hashCode().toLong())
+        List(28) { 0.25f + r.nextFloat() * 0.75f }
+    }
+    Row(
+        Modifier
+            .clip(shape)
+            .background(bg)
+            .padding(8.dp)
+            .padding(end = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier.size(38.dp).clip(CircleShape).background(if (mine) Nook.Ink else Nook.Ember).pressable { playing = !playing },
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(if (playing) NookIcons.Pause else NookIcons.Play, null, tint = if (mine) Nook.Bone else Nook.Ink, modifier = Modifier.size(16.dp))
+        }
+        Spacer(Modifier.width(10.dp))
+        Canvas(Modifier.width(140.dp).height(30.dp)) {
+            val w = size.width / bars.size
+            bars.forEachIndexed { i, h ->
+                val played = i.toFloat() / bars.size < progress.value
+                val bh = size.height * h
+                drawRoundRect(
+                    color = if (played) Nook.Ember else fg.copy(alpha = 0.35f),
+                    topLeft = Offset(i * w + w * 0.2f, (size.height - bh) / 2),
+                    size = Size(w * 0.6f, bh),
+                    cornerRadius = CornerRadius(w),
+                )
+            }
+        }
+        Spacer(Modifier.width(10.dp))
+        Text(Format.duration(body.seconds), style = MaterialTheme.typography.labelMedium, color = fg.copy(alpha = 0.7f))
+    }
+}
+
+@Composable
+private fun TypingBubble(user: User?, isGroup: Boolean, modifier: Modifier = Modifier) {
+    val t = rememberInfiniteTransition(label = "typingBubble")
+    val p by t.animateFloat(0f, 1f, infiniteRepeatable(tween(1100, easing = LinearEasing)), label = "p")
+    Row(modifier.padding(top = 10.dp), verticalAlignment = Alignment.Bottom) {
+        if (isGroup) {
+            Avatar(user, 28.dp, showPresence = false)
+            Spacer(Modifier.width(8.dp))
+        }
+        Row(
+            Modifier
+                .clip(RoundedCornerShape(22.dp, 22.dp, 22.dp, 6.dp))
+                .background(Nook.Ink3)
+                .padding(horizontal = 16.dp, vertical = 15.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+        ) {
+            repeat(3) { i ->
+                val phase = ((p - i * 0.18f + 1f) % 1f)
+                val lift = if (phase < 0.4f) kotlin.math.sin(phase / 0.4f * Math.PI).toFloat() else 0f
+                Box(
+                    Modifier
+                        .size(7.dp)
+                        .graphicsLayer { translationY = -lift * 10f; alpha = 0.45f + 0.55f * lift }
+                        .clip(CircleShape)
+                        .background(Nook.Bone),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun Composer(
+    draft: String,
+    onDraft: (String) -> Unit,
+    trayOpen: Boolean,
+    onToggleTray: () -> Unit,
+    onSend: () -> Unit,
+    onPhoto: () -> Unit,
+    onCamera: () -> Unit,
+    onFile: () -> Unit,
+    onVoice: () -> Unit,
+) {
+    val rotation by animateFloatAsState(if (trayOpen) 45f else 0f, spring(dampingRatio = 0.6f), label = "plusRot")
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(Brush.verticalGradient(listOf(Color.Transparent, Nook.Ink.copy(alpha = 0.9f), Nook.Ink)))
+            .navigationBarsPadding()
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+    ) {
+        AnimatedVisibility(trayOpen, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+            Row(
+                Modifier.fillMaxWidth().padding(bottom = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                TrayItem(NookIcons.Image, stringResource(R.string.attach_photo), Nook.Ember, onPhoto, Modifier.weight(1f))
+                TrayItem(NookIcons.Camera, stringResource(R.string.attach_camera), Nook.Iris, onCamera, Modifier.weight(1f))
+                TrayItem(NookIcons.File, stringResource(R.string.attach_file), Nook.Sea, onFile, Modifier.weight(1f))
+                TrayItem(NookIcons.Mic, stringResource(R.string.attach_voice), Nook.Bone, onVoice, Modifier.weight(1f))
+            }
+        }
+        Row(verticalAlignment = Alignment.Bottom) {
+            IconCircle(
+                NookIcons.Plus,
+                stringResource(R.string.attach),
+                onToggleTray,
+                size = 48.dp,
+                modifier = Modifier.graphicsLayer { rotationZ = rotation },
+            )
+            Spacer(Modifier.width(8.dp))
+            Box(
+                Modifier
+                    .weight(1f)
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(Nook.Ink2)
+                    .border(1.dp, Nook.Line, RoundedCornerShape(24.dp))
+                    .padding(horizontal = 18.dp, vertical = 13.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (draft.isEmpty()) Text(stringResource(R.string.message_hint), style = MaterialTheme.typography.bodyLarge, color = Nook.Mist)
+                BasicTextField(
+                    value = draft,
+                    onValueChange = onDraft,
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = Nook.Bone),
+                    cursorBrush = SolidColor(Nook.Ember),
+                    maxLines = 5,
+                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            Spacer(Modifier.width(8.dp))
+            AnimatedContent(
+                draft.isNotBlank(),
+                transitionSpec = { scaleIn(spring(dampingRatio = 0.55f)) + fadeIn() togetherWith scaleOut() + fadeOut() },
+                label = "sendSwap",
+            ) { canSend ->
+                if (canSend) {
+                    IconCircle(NookIcons.Send, stringResource(R.string.send), onSend, size = 48.dp, background = Nook.Ember, tint = Nook.Ink, bordered = false)
+                } else {
+                    IconCircle(NookIcons.Mic, stringResource(R.string.attach_voice), onVoice, size = 48.dp)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TrayItem(icon: ImageVector, label: String, tint: Color, onClick: () -> Unit, modifier: Modifier) {
+    Column(
+        modifier
+            .clip(RoundedCornerShape(20.dp))
+            .background(Nook.Ink2)
+            .border(1.dp, Nook.Line, RoundedCornerShape(20.dp))
+            .pressable(onClick = onClick)
+            .padding(vertical = 14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box(Modifier.size(40.dp).clip(CircleShape).background(tint.copy(alpha = 0.16f)), contentAlignment = Alignment.Center) {
+            Icon(icon, null, tint = tint, modifier = Modifier.size(20.dp))
+        }
+        Spacer(Modifier.height(8.dp))
+        Text(label, style = MaterialTheme.typography.labelMedium, color = Nook.Bone, maxLines = 1)
+    }
+}
+
+/** Right-hand placeholder in landscape when no conversation is selected. */
+@Composable
+fun EmptyChatPane(modifier: Modifier = Modifier) {
+    vn.ltdd.nook.ui.components.MeshBackground(modifier, intensity = 0.3f) {
+        Column(
+            Modifier.fillMaxSize().padding(40.dp),
+            verticalArrangement = Arrangement.Center,
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(NookIcons.Chat, null, tint = Nook.Bone.copy(alpha = 0.8f), modifier = Modifier.size(40.dp))
+            Spacer(Modifier.height(18.dp))
+            Text(stringResource(R.string.empty_pane_title), style = MaterialTheme.typography.headlineMedium, color = Nook.Bone)
+            Spacer(Modifier.height(8.dp))
+            Text(stringResource(R.string.empty_pane_body), style = MaterialTheme.typography.bodyLarge, color = Nook.Mist)
+        }
+    }
+}
