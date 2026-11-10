@@ -1,0 +1,396 @@
+package vn.ltdd.nook.ui.screens
+
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.pluralStringResource
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import vn.ltdd.nook.R
+import vn.ltdd.nook.data.ChatRepository
+import vn.ltdd.nook.data.PhoneNumbers
+import vn.ltdd.nook.data.User
+import vn.ltdd.nook.ui.components.Avatar
+import vn.ltdd.nook.ui.components.AvatarStack
+import vn.ltdd.nook.ui.components.ButtonTone
+import vn.ltdd.nook.ui.components.IconCircle
+import vn.ltdd.nook.ui.components.NookButton
+import vn.ltdd.nook.ui.components.NookField
+import vn.ltdd.nook.ui.components.NookIcons
+import vn.ltdd.nook.ui.components.pressable
+import vn.ltdd.nook.ui.components.scrollReveal
+import vn.ltdd.nook.ui.theme.Nook
+
+/** Result of a phone number lookup. */
+sealed interface LookupResult {
+    data object Idle : LookupResult
+    data object Invalid : LookupResult
+    data object NotFound : LookupResult
+    data class Found(val user: User, val isContact: Boolean) : LookupResult
+}
+
+data class PeopleState(
+    val contacts: List<User> = emptyList(),
+    val phone: String = "",
+    val lookup: LookupResult = LookupResult.Idle,
+    val groupName: String = "",
+    val selected: Set<String> = emptySet(),
+) {
+    val canCreateGroup: Boolean get() = groupName.isNotBlank() && selected.size >= 2
+}
+
+/** Shared by the "new chat" (phone lookup) and "new group" screens. */
+class PeopleViewModel(private val repository: ChatRepository) : ViewModel() {
+    private val form = MutableStateFlow(PeopleState())
+
+    val state: StateFlow<PeopleState> = combine(form, repository.users, repository.contactIds) { f, users, ids ->
+        val lookup = (f.lookup as? LookupResult.Found)?.let { it.copy(isContact = it.user.id in ids) } ?: f.lookup
+        f.copy(contacts = ids.mapNotNull { users[it] }.sortedWith(compareBy(SearchText.vietnameseOrder) { it.shortName }), lookup = lookup)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PeopleState())
+
+    fun onPhone(v: String) = form.update { it.copy(phone = v.filter { c -> c.isDigit() || c in "+ ." }.take(16), lookup = LookupResult.Idle) }
+
+    fun lookup() {
+        val e164 = PhoneNumbers.normalizeVn(form.value.phone)
+        val result = when {
+            e164 == null -> LookupResult.Invalid
+            else -> repository.findByPhone(e164)?.let { LookupResult.Found(it, it.id in repository.contactIds.value) } ?: LookupResult.NotFound
+        }
+        form.update { it.copy(lookup = result) }
+    }
+
+    fun addContact(userId: String) = repository.addContact(userId)
+
+    fun openDirect(userId: String): String = repository.openDirect(userId)
+
+    fun onGroupName(v: String) = form.update { it.copy(groupName = v.take(48)) }
+
+    fun toggle(userId: String) = form.update { s -> s.copy(selected = if (userId in s.selected) s.selected - userId else s.selected + userId) }
+
+    fun createGroup(): String? {
+        val s = form.value
+        if (!s.canCreateGroup) return null
+        val id = repository.createGroup(s.groupName, s.selected.toList())
+        form.value = PeopleState()
+        return id
+    }
+}
+
+@Composable
+private fun TopBar(title: String, onBack: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconCircle(NookIcons.ArrowLeft, stringResource(R.string.back), onBack)
+        Spacer(Modifier.width(14.dp))
+        Text(title, style = MaterialTheme.typography.titleLarge, color = Nook.Bone)
+    }
+}
+
+@Composable
+fun NewChatScreen(viewModel: PeopleViewModel, onBack: () -> Unit, onOpenChat: (String) -> Unit, onNewGroup: () -> Unit) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val listState = rememberLazyListState()
+    Column(Modifier.fillMaxSize().background(Nook.Ink).imePadding()) {
+        TopBar(stringResource(R.string.new_chat_title), onBack)
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = 32.dp),
+        ) {
+            item(key = "lookup") {
+                Column(Modifier.padding(horizontal = 22.dp).padding(top = 12.dp)) {
+                    Row(verticalAlignment = Alignment.Bottom) {
+                        NookField(
+                            value = state.phone,
+                            onValueChange = viewModel::onPhone,
+                            label = stringResource(R.string.add_by_phone),
+                            placeholder = stringResource(R.string.hint_phone),
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone, imeAction = ImeAction.Search),
+                            keyboardActions = KeyboardActions(onSearch = { viewModel.lookup() }),
+                            error = if (state.lookup == LookupResult.Invalid) stringResource(R.string.error_phone_invalid) else null,
+                            modifier = Modifier.weight(1f),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Box(Modifier.padding(bottom = if (state.lookup == LookupResult.Invalid) 22.dp else 0.dp)) {
+                            NookButton(stringResource(R.string.find), viewModel::lookup, tone = ButtonTone.Light)
+                        }
+                    }
+                    AnimatedContent(
+                        state.lookup,
+                        transitionSpec = { (fadeIn() + slideInVertically { it / 3 }) togetherWith fadeOut() },
+                        label = "lookup",
+                    ) { result ->
+                        when (result) {
+                            is LookupResult.Found -> FoundCard(
+                                result,
+                                onMessage = { onOpenChat(viewModel.openDirect(result.user.id)) },
+                                onAdd = { viewModel.addContact(result.user.id) },
+                                modifier = Modifier.padding(top = 16.dp),
+                            )
+                            LookupResult.NotFound -> Text(
+                                stringResource(R.string.result_not_found),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Nook.Mist,
+                                modifier = Modifier.padding(top = 16.dp, start = 4.dp),
+                            )
+                            else -> Spacer(Modifier.height(0.dp))
+                        }
+                    }
+                    Spacer(Modifier.height(22.dp))
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(Nook.Iris.copy(alpha = 0.12f))
+                            .border(1.dp, Nook.Iris.copy(alpha = 0.28f), RoundedCornerShape(22.dp))
+                            .pressable(onClick = onNewGroup)
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(Modifier.size(42.dp).clip(CircleShape).background(Nook.Iris), contentAlignment = Alignment.Center) {
+                            Icon(NookIcons.Users, null, tint = Nook.Ink, modifier = Modifier.size(20.dp))
+                        }
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(stringResource(R.string.new_group), style = MaterialTheme.typography.titleMedium, color = Nook.Bone)
+                            Text(stringResource(R.string.new_group_body), style = MaterialTheme.typography.bodySmall, color = Nook.Mist)
+                        }
+                        Icon(NookIcons.ChevronRight, null, tint = Nook.Mist, modifier = Modifier.size(18.dp))
+                    }
+                    Spacer(Modifier.height(26.dp))
+                    Text(stringResource(R.string.contacts_title), style = MaterialTheme.typography.titleMedium, color = Nook.Mist)
+                    Spacer(Modifier.height(6.dp))
+                }
+            }
+            items(state.contacts, key = { it.id }) { u ->
+                PersonRow(u, onClick = { onOpenChat(viewModel.openDirect(u.id)) }, modifier = Modifier.scrollReveal(listState, u.id))
+            }
+        }
+    }
+}
+
+@Composable
+private fun FoundCard(result: LookupResult.Found, onMessage: () -> Unit, onAdd: () -> Unit, modifier: Modifier = Modifier) {
+    Row(
+        modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(24.dp))
+            .background(Nook.Ink2)
+            .border(1.dp, Nook.Line, RoundedCornerShape(24.dp))
+            .padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Avatar(result.user, 52.dp)
+        Spacer(Modifier.width(14.dp))
+        Column(Modifier.weight(1f)) {
+            Text(result.user.name, style = MaterialTheme.typography.titleMedium, color = Nook.Bone)
+            Text(
+                if (result.isContact) stringResource(R.string.in_contacts) else PhoneNumbers.formatVn(result.user.phone),
+                style = MaterialTheme.typography.bodySmall,
+                color = if (result.isContact) Nook.Sea else Nook.Mist,
+            )
+        }
+        if (!result.isContact) {
+            IconCircle(NookIcons.Plus, stringResource(R.string.action_add_contact), onAdd, size = 42.dp)
+            Spacer(Modifier.width(8.dp))
+        }
+        IconCircle(NookIcons.Chat, stringResource(R.string.action_message), onMessage, size = 42.dp, background = Nook.Bone, tint = Nook.Ink, bordered = false)
+    }
+}
+
+@Composable
+fun NewGroupScreen(viewModel: PeopleViewModel, onBack: () -> Unit, onCreated: (String) -> Unit) {
+    val state by viewModel.state.collectAsStateWithLifecycle()
+    val listState = rememberLazyListState()
+    val chosen = state.contacts.filter { it.id in state.selected }
+    Box(Modifier.fillMaxSize().background(Nook.Ink).imePadding()) {
+        Column(Modifier.fillMaxSize()) {
+            TopBar(stringResource(R.string.new_group), onBack)
+            LazyColumn(state = listState, modifier = Modifier.weight(1f), contentPadding = PaddingValues(bottom = 120.dp)) {
+                item(key = "form") {
+                    Column(Modifier.padding(horizontal = 22.dp).padding(top = 12.dp)) {
+                        NookField(
+                            value = state.groupName,
+                            onValueChange = viewModel::onGroupName,
+                            label = stringResource(R.string.group_name),
+                            placeholder = stringResource(R.string.group_name_hint),
+                        )
+                        Spacer(Modifier.height(24.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(stringResource(R.string.choose_members), style = MaterialTheme.typography.titleMedium, color = Nook.Mist, modifier = Modifier.weight(1f))
+                            AnimatedVisibility(chosen.isNotEmpty(), enter = fadeIn() + scaleIn(), exit = fadeOut()) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    AvatarStack(chosen, 28.dp, max = 4)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        pluralStringResource(R.plurals.selected_count, chosen.size, chosen.size),
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = Nook.Bone,
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(6.dp))
+                    }
+                }
+                items(state.contacts, key = { it.id }) { u ->
+                    val checked = u.id in state.selected
+                    PersonRow(u, onClick = { viewModel.toggle(u.id) }, modifier = Modifier.scrollReveal(listState, u.id)) {
+                        CheckCircle(checked)
+                    }
+                }
+            }
+        }
+        Box(
+            Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color.Transparent, Nook.Ink)))
+                .navigationBarsPadding()
+                .padding(22.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            NookButton(
+                stringResource(R.string.create_group),
+                onClick = { viewModel.createGroup()?.let(onCreated) },
+                enabled = state.canCreateGroup,
+                tone = ButtonTone.Light,
+                modifier = Modifier.widthIn(max = 480.dp).fillMaxWidth(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun CheckCircle(checked: Boolean) {
+    val bg by animateColorAsState(if (checked) Nook.Ember else Color.Transparent, spring(), label = "check")
+    Box(
+        Modifier
+            .size(26.dp)
+            .clip(CircleShape)
+            .background(bg)
+            .border(1.5.dp, if (checked) Nook.Ember else Nook.Line, CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        AnimatedVisibility(checked, enter = scaleIn(spring(dampingRatio = 0.5f)) + fadeIn(), exit = fadeOut()) {
+            Icon(NookIcons.Check, null, tint = Nook.Ink, modifier = Modifier.size(16.dp))
+        }
+    }
+}
+
+class EditProfileViewModel(private val repository: ChatRepository) : ViewModel() {
+    val name = MutableStateFlow("")
+    val bio = MutableStateFlow("")
+
+    init {
+        reset()
+    }
+
+    /** Reloads from the current profile (called on close so the next visit starts fresh). */
+    fun reset() {
+        val me = repository.currentUser.value
+        name.value = me?.name.orEmpty()
+        bio.value = me?.bio.orEmpty()
+    }
+
+    fun save() = repository.updateProfile(name.value, bio.value)
+}
+
+@Composable
+fun EditProfileScreen(viewModel: EditProfileViewModel, me: User?, onDone: () -> Unit) {
+    val name by viewModel.name.collectAsStateWithLifecycle()
+    val bio by viewModel.bio.collectAsStateWithLifecycle()
+    Column(Modifier.fillMaxSize().background(Nook.Ink).safeDrawingPadding().imePadding()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconCircle(NookIcons.Close, stringResource(R.string.cancel), onDone)
+            Spacer(Modifier.weight(1f))
+            NookButton(stringResource(R.string.save), { viewModel.save(); onDone() }, tone = ButtonTone.Light, height = 44.dp, enabled = name.isNotBlank())
+        }
+        Column(
+            Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(20.dp),
+        ) {
+            Spacer(Modifier.height(4.dp))
+            Avatar(me?.copy(name = name.ifBlank { me.name }), 112.dp, showPresence = false)
+            Text(stringResource(R.string.edit_profile), style = MaterialTheme.typography.headlineMedium, color = Nook.Bone)
+            NookField(
+                value = name,
+                onValueChange = { viewModel.name.value = it.take(40) },
+                label = stringResource(R.string.label_display_name),
+                placeholder = stringResource(R.string.hint_name),
+                modifier = Modifier.widthIn(max = 520.dp),
+            )
+            NookField(
+                value = bio,
+                onValueChange = { viewModel.bio.value = it.take(120) },
+                label = stringResource(R.string.label_bio),
+                placeholder = stringResource(R.string.hint_bio),
+                singleLine = false,
+                modifier = Modifier.widthIn(max = 520.dp),
+            )
+            NookField(
+                value = me?.phone?.let(PhoneNumbers::formatVn).orEmpty(),
+                onValueChange = {},
+                label = stringResource(R.string.label_phone),
+                modifier = Modifier.widthIn(max = 520.dp),
+            )
+        }
+    }
+}
