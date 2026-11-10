@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Icon: an arched doorway (the nook) with an ember dot inside -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="@color/bone"
+        android:pathData="M38,74 L38,50 A16,16 0 0 1 70,50 L70,74 L63,74 L63,50 A9,9 0 0 0 45,50 L45,74 Z" />
+    <path
+        android:fillColor="@color/ember"
+        android:pathData="M54,62 m-5,0 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0" />
+</vector>
