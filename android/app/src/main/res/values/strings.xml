@@ -1,0 +1,138 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Nook</string>
+
+    <!-- Welcome -->
+    <string name="welcome_title_lead">A quiet corner for</string>
+    <string name="welcome_title_tail">every conversation that matters.</string>
+    <string name="welcome_body">Direct messages, group threads, photos, files and calls. Everything your people send, kept in one calm, fast place.</string>
+    <string name="cta_create_account">Create account</string>
+    <string name="cta_sign_in">I have an account</string>
+    <string-array name="marquee_words">
+        <item>Direct messages</item>
+        <item>Group threads</item>
+        <item>Photos and files</item>
+        <item>Voice notes</item>
+        <item>Video calls</item>
+        <item>Find friends by phone</item>
+    </string-array>
+
+    <!-- Auth -->
+    <string name="auth_signin_title">Welcome back</string>
+    <string name="auth_signin_body">Sign in with the phone number linked to your Nook account.</string>
+    <string name="auth_signup_title">Create your account</string>
+    <string name="auth_signup_body">Friends find you by your phone number. We never show it publicly.</string>
+    <string name="label_phone">Phone number</string>
+    <string name="label_password">Password</string>
+    <string name="label_display_name">Display name</string>
+    <string name="hint_phone">0901 234 567</string>
+    <string name="hint_name">Your name</string>
+    <string name="action_continue">Continue</string>
+    <string name="auth_to_signup">New to Nook? Create an account</string>
+    <string name="auth_to_signin">Already have an account? Sign in</string>
+    <string name="auth_demo_hint">Demo account: 0901 234 567 / 123456</string>
+    <string name="error_phone_invalid">Enter a valid Vietnamese mobile number</string>
+    <string name="error_password_short">Use at least 6 characters</string>
+    <string name="error_name_empty">Tell us what to call you</string>
+    <string name="error_wrong_credentials">Phone number or password is incorrect</string>
+    <string name="error_phone_taken">This number already has an account</string>
+
+    <!-- Tabs -->
+    <string name="tab_chats">Chats</string>
+    <string name="tab_contacts">Contacts</string>
+    <string name="tab_calls">Calls</string>
+    <string name="tab_profile">Profile</string>
+
+    <!-- Inbox -->
+    <string name="inbox_greeting">Hi, %1$s</string>
+    <string name="inbox_title">Your conversations</string>
+    <string name="search_hint">Search people and messages</string>
+    <string name="pinned">Pinned</string>
+    <string name="recent">Recent</string>
+    <string name="new_chat">New chat</string>
+    <string name="no_results">Nothing matches \"%1$s\"</string>
+    <string name="you_prefix">You: %1$s</string>
+    <string name="preview_photo">Photo</string>
+    <string name="preview_voice">Voice message</string>
+    <string name="typing">typing</string>
+    <string name="typing_named">%1$s is typing</string>
+    <string name="online">Online</string>
+    <string name="offline">Active recently</string>
+    <plurals name="members">
+        <item quantity="one">%d member</item>
+        <item quantity="other">%d members</item>
+    </plurals>
+    <string name="yesterday">Yesterday</string>
+    <string name="pin">Pin</string>
+    <string name="unpin">Unpin</string>
+    <string name="empty_pane_title">Pick a conversation</string>
+    <string name="empty_pane_body">Choose a chat on the left, or start a new one.</string>
+
+    <!-- Chat -->
+    <string name="message_hint">Message</string>
+    <string name="send">Send</string>
+    <string name="back">Back</string>
+    <string name="attach">Attach</string>
+    <string name="attach_photo">Photo</string>
+    <string name="attach_camera">Camera</string>
+    <string name="attach_file">File</string>
+    <string name="attach_voice">Voice</string>
+    <string name="voice_call">Voice call</string>
+    <string name="video_call">Video call</string>
+    <string name="today">Today</string>
+    <string name="seen">Seen</string>
+    <string name="sent">Sent</string>
+    <string name="sending">Sending</string>
+    <string name="chat_empty">Say hello. This is the start of your conversation with %1$s.</string>
+
+    <!-- New chat / contacts -->
+    <string name="new_chat_title">Start a conversation</string>
+    <string name="add_by_phone">Find by phone number</string>
+    <string name="find">Find</string>
+    <string name="result_not_found">No Nook account uses this number yet.</string>
+    <string name="action_message">Message</string>
+    <string name="action_add_contact">Add contact</string>
+    <string name="in_contacts">In your contacts</string>
+    <string name="new_group">New group</string>
+    <string name="new_group_body">Name it, pick at least two people, and you are set.</string>
+    <string name="group_name">Group name</string>
+    <string name="group_name_hint">Weekend plans</string>
+    <string name="create_group">Create group</string>
+    <string name="choose_members">Choose members</string>
+    <plurals name="selected_count">
+        <item quantity="one">%d selected</item>
+        <item quantity="other">%d selected</item>
+    </plurals>
+    <string name="contacts_title">People you talk to</string>
+
+    <!-- Calls -->
+    <string name="calls_title">Recent calls</string>
+    <string name="call_incoming">Incoming</string>
+    <string name="call_outgoing">Outgoing</string>
+    <string name="call_missed">Missed</string>
+    <string name="calling">Calling</string>
+    <string name="call_mute">Mute</string>
+    <string name="call_speaker">Speaker</string>
+    <string name="call_camera">Camera</string>
+    <string name="call_end">End</string>
+
+    <!-- Profile -->
+    <string name="profile_title">Profile</string>
+    <string name="edit_profile">Edit profile</string>
+    <string name="label_bio">About</string>
+    <string name="hint_bio">A line about you</string>
+    <string name="language">Language</string>
+    <string name="lang_vi">Tiếng Việt</string>
+    <string name="lang_en">English</string>
+    <string name="notifications">Notifications</string>
+    <string name="privacy">Privacy and security</string>
+    <string name="change_password">Change password</string>
+    <string name="sign_out">Sign out</string>
+    <string name="save">Save</string>
+    <string name="cancel">Cancel</string>
+    <string name="invite_title">Bring your people over.</string>
+    <string name="invite_body">Nook is better with the friends you actually talk to.</string>
+    <string name="invite_cta">Invite friends</string>
+    <string name="invite_message">Join me on Nook, a calm place to chat.</string>
+    <string name="coming_soon">Available once the server is connected</string>
+</resources>

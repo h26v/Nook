@@ -1,0 +1,134 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Welcome -->
+    <string name="welcome_title_lead">Một góc yên tĩnh cho</string>
+    <string name="welcome_title_tail">những cuộc trò chuyện đáng giữ.</string>
+    <string name="welcome_body">Nhắn riêng, nhắn nhóm, ảnh, tệp và cuộc gọi. Mọi thứ bạn bè gửi cho bạn, gọn trong một nơi êm và nhanh.</string>
+    <string name="cta_create_account">Tạo tài khoản</string>
+    <string name="cta_sign_in">Tôi đã có tài khoản</string>
+    <string-array name="marquee_words">
+        <item>Nhắn tin riêng</item>
+        <item>Trò chuyện nhóm</item>
+        <item>Ảnh và tệp</item>
+        <item>Tin nhắn thoại</item>
+        <item>Gọi video</item>
+        <item>Tìm bạn qua số điện thoại</item>
+    </string-array>
+
+    <!-- Auth -->
+    <string name="auth_signin_title">Chào mừng trở lại</string>
+    <string name="auth_signin_body">Đăng nhập bằng số điện thoại đã gắn với tài khoản Nook.</string>
+    <string name="auth_signup_title">Tạo tài khoản</string>
+    <string name="auth_signup_body">Bạn bè tìm bạn qua số điện thoại. Số của bạn không bao giờ hiển thị công khai.</string>
+    <string name="label_phone">Số điện thoại</string>
+    <string name="label_password">Mật khẩu</string>
+    <string name="label_display_name">Tên hiển thị</string>
+    <string name="hint_phone">0901 234 567</string>
+    <string name="hint_name">Tên của bạn</string>
+    <string name="action_continue">Tiếp tục</string>
+    <string name="auth_to_signup">Mới dùng Nook? Tạo tài khoản</string>
+    <string name="auth_to_signin">Đã có tài khoản? Đăng nhập</string>
+    <string name="auth_demo_hint">Tài khoản demo: 0901 234 567 / 123456</string>
+    <string name="error_phone_invalid">Nhập số di động Việt Nam hợp lệ</string>
+    <string name="error_password_short">Tối thiểu 6 ký tự</string>
+    <string name="error_name_empty">Cho mọi người biết gọi bạn là gì</string>
+    <string name="error_wrong_credentials">Sai số điện thoại hoặc mật khẩu</string>
+    <string name="error_phone_taken">Số này đã có tài khoản</string>
+
+    <!-- Tabs -->
+    <string name="tab_chats">Tin nhắn</string>
+    <string name="tab_contacts">Danh bạ</string>
+    <string name="tab_calls">Cuộc gọi</string>
+    <string name="tab_profile">Cá nhân</string>
+
+    <!-- Inbox -->
+    <string name="inbox_greeting">Chào %1$s</string>
+    <string name="inbox_title">Cuộc trò chuyện</string>
+    <string name="search_hint">Tìm người và tin nhắn</string>
+    <string name="pinned">Đã ghim</string>
+    <string name="recent">Gần đây</string>
+    <string name="new_chat">Tin nhắn mới</string>
+    <string name="no_results">Không có kết quả cho \"%1$s\"</string>
+    <string name="you_prefix">Bạn: %1$s</string>
+    <string name="preview_photo">Ảnh</string>
+    <string name="preview_voice">Tin nhắn thoại</string>
+    <string name="typing">đang soạn tin</string>
+    <string name="typing_named">%1$s đang soạn tin</string>
+    <string name="online">Đang hoạt động</string>
+    <string name="offline">Hoạt động gần đây</string>
+    <plurals name="members">
+        <item quantity="other">%d thành viên</item>
+    </plurals>
+    <string name="yesterday">Hôm qua</string>
+    <string name="pin">Ghim</string>
+    <string name="unpin">Bỏ ghim</string>
+    <string name="empty_pane_title">Chọn một cuộc trò chuyện</string>
+    <string name="empty_pane_body">Chọn một đoạn chat bên trái, hoặc bắt đầu cuộc trò chuyện mới.</string>
+
+    <!-- Chat -->
+    <string name="message_hint">Nhắn tin</string>
+    <string name="send">Gửi</string>
+    <string name="back">Quay lại</string>
+    <string name="attach">Đính kèm</string>
+    <string name="attach_photo">Ảnh</string>
+    <string name="attach_camera">Máy ảnh</string>
+    <string name="attach_file">Tệp</string>
+    <string name="attach_voice">Ghi âm</string>
+    <string name="voice_call">Gọi thoại</string>
+    <string name="video_call">Gọi video</string>
+    <string name="today">Hôm nay</string>
+    <string name="seen">Đã xem</string>
+    <string name="sent">Đã gửi</string>
+    <string name="sending">Đang gửi</string>
+    <string name="chat_empty">Gửi lời chào đi. Đây là khởi đầu cuộc trò chuyện với %1$s.</string>
+
+    <!-- New chat / contacts -->
+    <string name="new_chat_title">Bắt đầu trò chuyện</string>
+    <string name="add_by_phone">Tìm theo số điện thoại</string>
+    <string name="find">Tìm</string>
+    <string name="result_not_found">Chưa có tài khoản Nook nào dùng số này.</string>
+    <string name="action_message">Nhắn tin</string>
+    <string name="action_add_contact">Thêm liên hệ</string>
+    <string name="in_contacts">Đã có trong danh bạ</string>
+    <string name="new_group">Nhóm mới</string>
+    <string name="new_group_body">Đặt tên, chọn ít nhất hai người là xong.</string>
+    <string name="group_name">Tên nhóm</string>
+    <string name="group_name_hint">Kế hoạch cuối tuần</string>
+    <string name="create_group">Tạo nhóm</string>
+    <string name="choose_members">Chọn thành viên</string>
+    <plurals name="selected_count">
+        <item quantity="other">Đã chọn %d</item>
+    </plurals>
+    <string name="contacts_title">Những người bạn hay trò chuyện</string>
+
+    <!-- Calls -->
+    <string name="calls_title">Cuộc gọi gần đây</string>
+    <string name="call_incoming">Gọi đến</string>
+    <string name="call_outgoing">Gọi đi</string>
+    <string name="call_missed">Gọi nhỡ</string>
+    <string name="calling">Đang gọi</string>
+    <string name="call_mute">Tắt mic</string>
+    <string name="call_speaker">Loa ngoài</string>
+    <string name="call_camera">Camera</string>
+    <string name="call_end">Kết thúc</string>
+
+    <!-- Profile -->
+    <string name="profile_title">Cá nhân</string>
+    <string name="edit_profile">Sửa hồ sơ</string>
+    <string name="label_bio">Giới thiệu</string>
+    <string name="hint_bio">Một dòng về bạn</string>
+    <string name="language">Ngôn ngữ</string>
+    <string name="lang_vi">Tiếng Việt</string>
+    <string name="lang_en">English</string>
+    <string name="notifications">Thông báo</string>
+    <string name="privacy">Quyền riêng tư và bảo mật</string>
+    <string name="change_password">Đổi mật khẩu</string>
+    <string name="sign_out">Đăng xuất</string>
+    <string name="save">Lưu</string>
+    <string name="cancel">Huỷ</string>
+    <string name="invite_title">Rủ cả hội sang đây.</string>
+    <string name="invite_body">Nook vui hơn khi có những người bạn thật sự hay nói chuyện.</string>
+    <string name="invite_cta">Mời bạn bè</string>
+    <string name="invite_message">Vào Nook nhắn tin với mình nhé, êm lắm.</string>
+    <string name="coming_soon">Có khi kết nối máy chủ</string>
+</resources>
