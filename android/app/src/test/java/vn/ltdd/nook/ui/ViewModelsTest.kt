@@ -1,0 +1,168 @@
+package vn.ltdd.nook.ui
+
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import vn.ltdd.nook.R
+import vn.ltdd.nook.data.FakeChatRepository
+import vn.ltdd.nook.data.MessageBody
+import vn.ltdd.nook.ui.screens.AuthViewModel
+import vn.ltdd.nook.ui.screens.ChatViewModel
+import vn.ltdd.nook.ui.screens.InboxViewModel
+import vn.ltdd.nook.ui.screens.LookupResult
+import vn.ltdd.nook.ui.screens.PeopleViewModel
+import vn.ltdd.nook.ui.screens.SearchText
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class ViewModelsTest {
+    private val dispatcher = UnconfinedTestDispatcher()
+
+    @Before
+    fun setUp() = Dispatchers.setMain(dispatcher)
+
+    @After
+    fun tearDown() = Dispatchers.resetMain()
+
+    private fun repo(scope: CoroutineScope) =
+        FakeChatRepository(scope, now = { System.currentTimeMillis() }, simulateReplies = false)
+
+    @Test
+    fun `search ignores Vietnamese diacritics`() {
+        assertTrue(SearchText.matches("Hồ Ngọc Trâm", "tram"))
+        assertTrue(SearchText.matches("Đặng Khánh Linh", "dang khanh"))
+        assertFalse(SearchText.matches("Lê Quốc Huy", "hoa"))
+    }
+
+    @Test
+    fun `auth reports errors for missing input`() = runTest(dispatcher) {
+        val vm = AuthViewModel(repo(backgroundScope), signUp = true)
+        assertFalse(vm.validate())
+        val s = vm.state.value
+        assertEquals(R.string.error_name_empty, s.nameError)
+        assertEquals(R.string.error_phone_invalid, s.phoneError)
+        assertEquals(R.string.error_password_short, s.passwordError)
+    }
+
+    @Test
+    fun `auth clears errors after a successful sign-in`() = runTest(dispatcher) {
+        val repository = repo(backgroundScope)
+        val vm = AuthViewModel(repository, signUp = false)
+        vm.onPhone("0901 234 567")
+        vm.onPassword("123456")
+        vm.submit()
+        advanceUntilIdle()
+        assertNull(vm.state.value.formError)
+        assertEquals("me", repository.currentUser.value?.id)
+    }
+
+    @Test
+    fun `auth shows a form error for a wrong password`() = runTest(dispatcher) {
+        val vm = AuthViewModel(repo(backgroundScope), signUp = false)
+        vm.onPhone("0901234567")
+        vm.onPassword("000000")
+        vm.submit()
+        advanceUntilIdle()
+        assertEquals(R.string.error_wrong_credentials, vm.state.value.formError)
+    }
+
+    @Test
+    fun `inbox splits pinned chats and searches without diacritics`() = runTest(dispatcher) {
+        val repository = repo(backgroundScope)
+        repository.signIn("0901234567", "123456")
+        val vm = InboxViewModel(repository)
+        backgroundScope.launch { vm.state.collect {} }
+        assertEquals(setOf("c1", "c2", "c3"), vm.state.value.pinned.map { it.id }.toSet())
+        assertTrue(vm.state.value.recent.none { it.pinned })
+
+        vm.onQuery("ngoc")
+        val s = vm.state.value
+        assertTrue(s.searching)
+        assertTrue(s.matchedPeople.any { it.id == "u2" })
+        assertTrue(s.matchedConversations.any { it.id == "c3" })
+    }
+
+    @Test
+    fun `chat sends the draft and clears the input`() = runTest(dispatcher) {
+        val repository = repo(backgroundScope)
+        val vm = ChatViewModel(repository, "c1")
+        backgroundScope.launch { vm.state.collect {} }
+        val before = vm.state.value.messages.size
+        vm.onDraft("   ")
+        vm.sendText()
+        assertEquals(before, vm.state.value.messages.size)
+        vm.onDraft("  Hello Nook  ")
+        vm.sendText()
+        advanceUntilIdle()
+        assertEquals("", vm.draft.value)
+        assertEquals(MessageBody.Text("Hello Nook"), vm.state.value.messages.last().body)
+    }
+
+    @Test
+    fun `phone lookup - invalid then not found then found`() = runTest(dispatcher) {
+        val repository = repo(backgroundScope)
+        repository.signIn("0901234567", "123456")
+        val vm = PeopleViewModel(repository)
+        backgroundScope.launch { vm.state.collect {} }
+
+        vm.onPhone("123")
+        vm.lookup()
+        assertEquals(LookupResult.Invalid, vm.state.value.lookup)
+        vm.onPhone("0900000000")
+        vm.lookup()
+        assertEquals(LookupResult.NotFound, vm.state.value.lookup)
+        vm.onPhone("0888 999 000")
+        vm.lookup()
+        val found = vm.state.value.lookup as LookupResult.Found
+        assertEquals("u8", found.user.id)
+        assertFalse(found.isContact)
+        vm.addContact("u8")
+        assertTrue((vm.state.value.lookup as LookupResult.Found).isContact)
+    }
+
+    @Test
+    fun `group needs a name and at least two members`() = runTest(dispatcher) {
+        val vm = PeopleViewModel(repo(backgroundScope))
+        backgroundScope.launch { vm.state.collect {} }
+        vm.onGroupName("Nhom 7")
+        vm.toggle("u1")
+        assertNull(vm.createGroup())
+        vm.toggle("u2")
+        assertTrue(vm.state.value.canCreateGroup)
+        assertNotNull(vm.createGroup())
+        assertEquals("", vm.state.value.groupName)
+    }
+
+    @Test
+    fun `navigation - back closes the chat then returns to the first tab`() = runTest(dispatcher) {
+        val repository = repo(backgroundScope)
+        val app = AppViewModel(repository)
+        repository.signIn("0901234567", "123456")
+        assertEquals(Screen.Home, app.stack.value.last())
+        app.selectTab(2)
+        app.openChat("c1")
+        assertEquals(0, app.tab.value)
+        assertEquals("c1", app.openChatId.value)
+        assertTrue(app.back())
+        assertNull(app.openChatId.value)
+        app.selectTab(3)
+        assertTrue(app.back())
+        assertEquals(0, app.tab.value)
+        assertFalse(app.back())
+        repository.signOut()
+        assertEquals(listOf<Screen>(Screen.Welcome), app.stack.value)
+    }
+}
