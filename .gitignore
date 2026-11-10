@@ -1,0 +1,18 @@
+# OS and IDE files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# Build outputs (the assignment forbids submitting build/ and node_modules/)
+build/
+node_modules/
+
+# Signing keys
+*.jks
+*.keystore
+keystore.properties
+
+# Not source code: the assignment brief and temporary debug screenshots
+de/
+_shots/

@@ -1,0 +1,14 @@
+# Normalize line endings so the repo works on Windows, macOS and Linux
+* text=auto
+
+# Shell scripts must use LF, Windows scripts must use CRLF
+gradlew text eol=lf
+*.sh text eol=lf
+*.bat text eol=crlf
+
+# Binary files
+*.jar binary
+*.ttf binary
+*.png binary
+*.jpg binary
+*.apk binary
