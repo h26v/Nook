@@ -1,0 +1,95 @@
+package vn.ltdd.nook.ui
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import vn.ltdd.nook.data.ChatRepository
+
+/** Top-level screens. The open conversation is not one of them; see [AppViewModel.openChatId]. */
+sealed interface Screen {
+    data object Welcome : Screen
+    data class Auth(val signUp: Boolean) : Screen
+    data object Home : Screen
+    data object NewChat : Screen
+    data object NewGroup : Screen
+    data class Call(val conversationId: String, val video: Boolean) : Screen
+    data object EditProfile : Screen
+}
+
+/**
+ * Holds the navigation stack, the selected tab and the open conversation. Because it lives in a
+ * ViewModel, everything survives rotation (when the Activity is recreated).
+ *
+ * Keeping "which chat is open" outside the stack lets one state render two ways:
+ * full-screen chat in portrait, or a right-hand pane next to the list in landscape.
+ */
+class AppViewModel(private val repository: ChatRepository) : ViewModel() {
+
+    private val _stack = MutableStateFlow<List<Screen>>(listOf(Screen.Welcome))
+    val stack: StateFlow<List<Screen>> = _stack.asStateFlow()
+
+    private val _openChatId = MutableStateFlow<String?>(null)
+    val openChatId: StateFlow<String?> = _openChatId.asStateFlow()
+
+    private val _tab = MutableStateFlow(0)
+    val tab: StateFlow<Int> = _tab.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            repository.currentUser.collect { user ->
+                val top = _stack.value.last()
+                if (user == null && top !is Screen.Welcome && top !is Screen.Auth) {
+                    _openChatId.value = null
+                    _tab.value = 0
+                    _stack.value = listOf(Screen.Welcome)
+                } else if (user != null && (top is Screen.Welcome || top is Screen.Auth)) {
+                    _stack.value = listOf(Screen.Home)
+                }
+            }
+        }
+    }
+
+    fun navigate(screen: Screen) = _stack.update { it + screen }
+
+    fun replaceTop(screen: Screen) = _stack.update { it.dropLast(1) + screen }
+
+    fun selectTab(index: Int) {
+        _tab.value = index
+    }
+
+    fun openChat(conversationId: String) {
+        repository.markRead(conversationId)
+        _openChatId.value = conversationId
+        _tab.value = 0
+        // Opening a chat from the "new chat" screen returns to Home so the chat is visible.
+        _stack.update { stack -> stack.takeWhile { it != Screen.Home } + Screen.Home }
+    }
+
+    fun closeChat() {
+        _openChatId.value = null
+    }
+
+    /** @return false when there is nothing left to go back to (the system then exits the app). */
+    fun back(): Boolean {
+        val stack = _stack.value
+        return when {
+            stack.size > 1 -> {
+                _stack.value = stack.dropLast(1)
+                true
+            }
+            _openChatId.value != null -> {
+                _openChatId.value = null
+                true
+            }
+            stack.last() == Screen.Home && _tab.value != 0 -> {
+                _tab.value = 0
+                true
+            }
+            else -> false
+        }
+    }
+}
