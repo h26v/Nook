@@ -1,0 +1,96 @@
+package vn.ltdd.nook.data
+
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class FakeChatRepositoryTest {
+
+    private fun runRepo(block: suspend (FakeChatRepository) -> Unit) = runTest {
+        block(FakeChatRepository(backgroundScope, now = { 1_700_000_000_000L }, simulateReplies = false))
+    }
+
+    @Test
+    fun `signs in with the demo account`() = runRepo { repo ->
+        val result = repo.signIn("0901 234 567", "123456")
+        assertTrue(result is AuthResult.Success)
+        assertEquals("+84901234567", repo.currentUser.value?.phone)
+    }
+
+    @Test
+    fun `rejects a wrong password or an invalid phone`() = runRepo { repo ->
+        assertEquals(AuthResult.WrongCredentials, repo.signIn("0901234567", "sai-mat-khau"))
+        assertEquals(AuthResult.InvalidPhone, repo.signIn("12345", "123456"))
+        assertNull(repo.currentUser.value)
+    }
+
+    @Test
+    fun `rejects sign-up with an existing phone number`() = runRepo { repo ->
+        assertEquals(AuthResult.PhoneTaken, repo.signUp("Ai do", "0901234567", "abcdef"))
+        val ok = repo.signUp("Lan", "0911222333", "abcdef")
+        assertTrue(ok is AuthResult.Success)
+        assertEquals("Lan", repo.currentUser.value?.name)
+    }
+
+    @Test
+    fun `sending updates messages and the conversation's last message`() = runRepo { repo ->
+        repo.signIn("0901234567", "123456")
+        val before = repo.messages("c1").first().size
+        repo.send("c1", MessageBody.Text("Xin chao"))
+        val after = repo.messages("c1").first()
+        assertEquals(before + 1, after.size)
+        assertEquals(MessageBody.Text("Xin chao"), after.last().body)
+        assertEquals(MessageStatus.Sent, after.last().status)
+        assertEquals(after.last().id, repo.conversations.value.first { it.id == "c1" }.lastMessage?.id)
+    }
+
+    @Test
+    fun `finds users by phone number`() = runRepo { repo ->
+        repo.signIn("0901234567", "123456")
+        assertEquals("u8", repo.findByPhone("+84888999000")?.id)
+        assertNull(repo.findByPhone("+84900000000"))
+        // Never finds yourself.
+        assertNull(repo.findByPhone("+84901234567"))
+    }
+
+    @Test
+    fun `opening a direct chat reuses the existing one or creates a new one`() = runRepo { repo ->
+        assertEquals("c1", repo.openDirect("u1"))
+        val created = repo.openDirect("u8")
+        assertNotEquals("c1", created)
+        assertTrue("u8" in repo.contactIds.value)
+        assertEquals(created, repo.openDirect("u8"))
+    }
+
+    @Test
+    fun `creates a group with me and the selected members`() = runRepo { repo ->
+        val id = repo.createGroup("  Nhom test  ", listOf("u1", "u2", "u1"))
+        val group = repo.conversations.value.first { it.id == id }
+        assertTrue(group.isGroup)
+        assertEquals("Nhom test", group.title)
+        assertEquals(listOf("me", "u1", "u2"), group.memberIds)
+    }
+
+    @Test
+    fun `marks as read and toggles pin`() = runRepo { repo ->
+        repo.markRead("c2")
+        assertEquals(0, repo.conversations.value.first { it.id == "c2" }.unread)
+        val pinned = repo.conversations.value.first { it.id == "c5" }.pinned
+        repo.togglePin("c5")
+        assertEquals(!pinned, repo.conversations.value.first { it.id == "c5" }.pinned)
+    }
+
+    @Test
+    fun `profile update keeps the old name when blank`() = runRepo { repo ->
+        repo.signIn("0901234567", "123456")
+        repo.updateProfile("   ", "Bio moi")
+        assertEquals("Hoàng Dương", repo.currentUser.value?.name)
+        assertEquals("Bio moi", repo.currentUser.value?.bio)
+        assertNotNull(repo.users.value["me"])
+    }
+}
