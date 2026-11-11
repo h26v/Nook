@@ -19,14 +19,12 @@ Read [CONTRIBUTING.md](../CONTRIBUTING.md) first. Every rule there applies to th
 
 | Member | Area | Branch prefix |
 |---|---|---|
-| Member 1: _name_ | Back end (Ktor, PostgreSQL, WebSocket, uploads) | `feat/backend-*` |
-| Member 2: _name_ | Android data layer and real media | `feat/android-data-*` |
-| Member 3: _name_ | Calls (WebRTC), CI, release build, screenshots, report draft | `feat/call-*`, `build/*` |
-| Team lead: _name_ | Reviews and merges PRs, integration, AI usage declaration in the report, final zip | none |
+| Member 1: TranKhanh206 | Back end (Ktor, PostgreSQL, WebSocket, uploads) | `feat/backend-*` |
+| Member 2: nguyenbanam272-cyber | Android data layer and real media | `feat/android-data-*` |
+| Member 3: anhminh298 | Calls (WebRTC), CI, release build, screenshots, report draft | `feat/call-*`, `build/*` |
+| Team lead: h26v | Reviews and merges PRs, integration, AI usage declaration in the report, final zip | none |
 
-Replace the placeholders with real names in your first PR.
-
-## Member 1: back end
+## Member 1 (TranKhanh206): back end
 
 **Stack:**
 - Ktor (Kotlin), PostgreSQL, Exposed, Flyway migrations
@@ -57,7 +55,7 @@ Replace the placeholders with real names in your first PR.
 - Tests pass.
 - The demo URL is in `backend/README.md`.
 
-## Member 2: Android data layer and media
+## Member 2 (nguyenbanam272-cyber): Android data layer and media
 
 **Stack:** Retrofit + OkHttp + kotlinx.serialization, OkHttp WebSocket, DataStore for tokens, Coil for images, Media3 ExoPlayer for voice playback.
 
@@ -80,7 +78,7 @@ Replace the placeholders with real names in your first PR.
 
 If `ChatRepository` needs new methods (paging, upload progress), agree on them with the team lead in a PR first, because the UI depends on that interface.
 
-## Member 3: calls, CI and delivery
+## Member 3 (anhminh298): calls, CI and delivery
 
 **Tasks:**
 1. **CI first:** a GitHub Actions workflow that runs Android unit tests (and back end tests once they exist) on every PR.
