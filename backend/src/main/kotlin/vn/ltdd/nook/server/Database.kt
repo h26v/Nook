@@ -81,6 +81,7 @@ object CallLogs : Table("call_logs") {
     val startedAt = long("started_at")
     val answeredAt = long("answered_at").nullable()
     val endedAt = long("ended_at").nullable()
+    val endReason = varchar("end_reason", 16).nullable()
     override val primaryKey = PrimaryKey(id)
 }
 

@@ -1,5 +1,6 @@
 package vn.ltdd.nook.server
 
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.auth.authenticate
@@ -48,6 +49,11 @@ fun Route.apiRoutes(config: AppConfig, service: ChatService, tokens: Tokens, rea
         patch("/me") {
             val req = call.receive<UpdateProfileRequest>()
             call.respond(service.updateProfile(call.userId(), req.name, req.bio))
+        }
+        post("/me/password") {
+            val req = call.receive<ChangePasswordRequest>()
+            service.changePassword(call.userId(), req.currentPassword, req.newPassword)
+            call.respond(HttpStatusCode.NoContent)
         }
 
         get("/users/lookup") {
@@ -150,9 +156,16 @@ private fun Route.localFileRoutes(storage: LocalFileStorage, maxBytes: Long) {
     }
     get("/files/{key...}") {
         val file = storage.fileFor(call.objectKey())?.takeIf { it.isFile } ?: throw ApiException(404, "not_found")
+        call.response.headers.append("X-Content-Type-Options", "nosniff")
+        // Photos and voice notes are shown inline by the app; anything else (an uploaded .html, .svg, ...)
+        // is a download, so it can never run as a page on this origin.
+        val inline = file.extension.lowercase() in INLINE_EXTENSIONS
+        if (!inline) call.response.headers.append(HttpHeaders.ContentDisposition, "attachment")
         call.respondFile(file)
     }
 }
+
+private val INLINE_EXTENSIONS = setOf("jpg", "jpeg", "png", "gif", "webp", "heic", "m4a", "aac", "mp3", "ogg", "wav", "mp4", "txt", "pdf")
 
 private fun authResponse(tokens: Tokens, user: UserDto): AuthResponse {
     val (access, refresh) = tokens.issue(UUID.fromString(user.id))

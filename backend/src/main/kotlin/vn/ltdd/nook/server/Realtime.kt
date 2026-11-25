@@ -97,7 +97,7 @@ class Realtime(private val service: ChatService, val hub: Hub) {
                 "call.end" -> {
                     val e = frame.decode(CallEndEvent.serializer())
                     val others = callPeers(e.callId, userId) ?: return
-                    service.endCall(e.callId)
+                    service.endCall(e.callId, e.reason)
                     hub.send(others, "call.end", CallEndEvent.serializer(), e.copy(fromUserId = userId.toString()))
                 }
                 else -> log.debug("Ignoring unknown frame type {}", frame.type)

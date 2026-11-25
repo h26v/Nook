@@ -34,6 +34,8 @@ data class ConversationDto(
     val pinned: Boolean,
     val unread: Int,
     val lastMessage: MessageDto? = null,
+    /** Epoch millis; lets clients order chats that have no messages yet. */
+    val createdAt: Long = 0,
 )
 
 @Serializable
@@ -67,7 +69,7 @@ sealed interface MessageBodyDto {
 data class CallLogDto(
     val id: String,
     val conversationId: String,
-    /** "incoming", "outgoing" or "missed", from the requesting user's point of view. */
+    /** "incoming", "outgoing", "missed" or "declined", from the requesting user's point of view. */
     val direction: String,
     val video: Boolean,
     val at: Long,
@@ -82,6 +84,7 @@ data class CallLogDto(
 @Serializable data class AuthResponse(val accessToken: String, val refreshToken: String, val user: UserDto)
 @Serializable data class TokenPair(val accessToken: String, val refreshToken: String)
 @Serializable data class UpdateProfileRequest(val name: String? = null, val bio: String? = null)
+@Serializable data class ChangePasswordRequest(val currentPassword: String, val newPassword: String)
 @Serializable data class AddContactRequest(val userId: String)
 @Serializable data class DirectRequest(val userId: String)
 @Serializable data class GroupRequest(val title: String, val memberIds: List<String>)
