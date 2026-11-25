@@ -84,3 +84,5 @@ data class CallLogDto(val id: String, val conversationId: String, val direction:
 @Serializable data class IceCandidateDto(val sdpMid: String?, val sdpMLineIndex: Int, val candidate: String)
 @Serializable data class CallIceEvent(val callId: String, val candidate: IceCandidateDto, val fromUserId: String = "")
 @Serializable data class CallEndEvent(val callId: String, val reason: String, val fromUserId: String = "")
+@Serializable data class IceServerDto(val urls: List<String>, val username: String? = null, val credential: String? = null)
+@Serializable data class IceServersResponse(val iceServers: List<IceServerDto>)

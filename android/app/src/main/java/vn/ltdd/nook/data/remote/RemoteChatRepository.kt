@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.KSerializer
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
 import okhttp3.OkHttpClient
@@ -29,6 +30,7 @@ import vn.ltdd.nook.data.CallLog
 import vn.ltdd.nook.data.CallSignal
 import vn.ltdd.nook.data.ChatRepository
 import vn.ltdd.nook.data.Conversation
+import vn.ltdd.nook.data.IceServer
 import vn.ltdd.nook.data.Message
 import vn.ltdd.nook.data.MessageBody
 import vn.ltdd.nook.data.MessageStatus
@@ -382,6 +384,17 @@ class RemoteChatRepository(
 
     // ---------------------------------------------------------------- calls
 
+    /** Falls back to the engine's STUN server when the back end is slow or unreachable, so calls still start. */
+    override suspend fun iceServers(): List<IceServer> = try {
+        withTimeoutOrNull(ICE_SERVERS_TIMEOUT_MS) { api.iceServers() }
+            ?.iceServers?.map { IceServer(it.urls, it.username, it.credential) }
+            .orEmpty()
+    } catch (_: HttpException) {
+        emptyList()
+    } catch (_: IOException) {
+        emptyList()
+    }
+
     override fun sendCallSignal(signal: CallSignal) {
         when (signal) {
             is CallSignal.Offer -> sendFrame("call.offer", CallOfferEvent.serializer(), CallOfferEvent(signal.callId, signal.conversationId, signal.video, signal.sdp))
@@ -452,5 +465,6 @@ class RemoteChatRepository(
         const val LOCAL = "local:"
         const val TYPING_THROTTLE_MS = 3_000L
         const val TYPING_VISIBLE_MS = 4_000L
+        const val ICE_SERVERS_TIMEOUT_MS = 5_000L
     }
 }

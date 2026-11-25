@@ -29,6 +29,7 @@ import vn.ltdd.nook.data.Attachment
 import vn.ltdd.nook.data.CallSignal
 import vn.ltdd.nook.data.ChatRepository
 import vn.ltdd.nook.data.FakeChatRepository
+import vn.ltdd.nook.data.IceServer
 import vn.ltdd.nook.data.MessageBody
 import vn.ltdd.nook.media.AttachmentSource
 import vn.ltdd.nook.ui.screens.CallPhase
@@ -45,16 +46,24 @@ private class SignalingRepo(scope: CoroutineScope, private val delegate: FakeCha
     override fun sendCallSignal(signal: CallSignal) {
         sent += signal
     }
+    override suspend fun iceServers(): List<IceServer> = listOf(TURN)
+
+    companion object {
+        val TURN = IceServer(listOf("turn:203.0.113.5:3478"), "123:u", "pw")
+    }
 }
 
 private class FakeEngine(val listener: CallEngineListener) : CallEngine {
     val calls = mutableListOf<String>()
-    override fun startOutgoing(callId: String, conversationId: String, video: Boolean) {
+    var iceServers: List<IceServer>? = null
+    override fun startOutgoing(callId: String, conversationId: String, video: Boolean, iceServers: List<IceServer>) {
         calls += "start"
+        this.iceServers = iceServers
         listener.onLocalSignal(CallSignal.Offer(callId, conversationId, video, "offer-sdp"))
     }
-    override fun accept(callId: String, conversationId: String, video: Boolean, offerSdp: String) {
+    override fun accept(callId: String, conversationId: String, video: Boolean, offerSdp: String, iceServers: List<IceServer>) {
         calls += "accept:$offerSdp"
+        this.iceServers = iceServers
         listener.onLocalSignal(CallSignal.Answer(callId, conversationId, video, "answer-sdp"))
     }
     override fun onRemoteSignal(signal: CallSignal) {
@@ -108,6 +117,7 @@ class CallAndMediaViewModelTest {
         vm.onPermissions(true)
         val offer = repo.sent.single() as CallSignal.Offer
         assertEquals("c1", offer.conversationId)
+        assertEquals(listOf(SignalingRepo.TURN), engine!!.iceServers)
         assertEquals(offer.callId, manager.activeCallId)
 
         repo.incoming.emit(CallSignal.Answer(offer.callId, "c1", true, "answer"))
@@ -140,6 +150,7 @@ class CallAndMediaViewModelTest {
         assertTrue(vm.state.value.needsPermissions)
         vm.onPermissions(true)
         assertEquals(listOf("accept:remote-offer", "remote:Ice"), engine!!.calls)
+        assertEquals(listOf(SignalingRepo.TURN), engine!!.iceServers)
         assertTrue(repo.sent.single() is CallSignal.Answer)
     }
 

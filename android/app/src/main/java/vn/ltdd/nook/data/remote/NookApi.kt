@@ -37,4 +37,5 @@ interface NookApi {
     @POST("uploads") suspend fun createUpload(@Body body: UploadRequest): UploadResponse
 
     @GET("calls") suspend fun calls(): List<CallLogDto>
+    @GET("calls/ice-servers") suspend fun iceServers(): IceServersResponse
 }

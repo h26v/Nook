@@ -70,4 +70,7 @@ interface ChatRepository {
 
     /** True when calls connect for real (WebRTC over the back end's signaling); false means simulated calls. */
     val supportsRealCalls: Boolean
+
+    /** STUN/TURN servers for the next call. Empty means the call engine uses its built-in STUN server. */
+    suspend fun iceServers(): List<IceServer> = emptyList()
 }
