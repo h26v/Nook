@@ -109,6 +109,7 @@ fun Route.apiRoutes(config: AppConfig, service: ChatService, tokens: Tokens, rea
         }
 
         get("/calls") { call.respond(service.callLogs(call.userId())) }
+        get("/calls/ice-servers") { call.respond(IceServers.forUser(config.stunUrls, config.turn, call.userId())) }
     }
 
     if (storage is LocalFileStorage) localFileRoutes(storage, config.maxUploadBytes)

@@ -99,3 +99,31 @@ with `STORAGE=local` and demo data. In Render, choose **New > Blueprint**, selec
 Then put the URL here and in the app's `NOOK_SERVER_URL` (see `android/README.md`).
 
 Demo URL: _not deployed yet_
+
+### On a VPS
+
+`docker-compose.vps.yml` runs PostgreSQL and the server with restart policies, files on a Docker volume
+(`STORAGE=local`) and PostgreSQL kept off the host's ports. It needs Docker on the VPS and about 1 GB of RAM.
+
+```bash
+git clone <repository> nook && cd nook/backend
+cp vps.env.example vps.env        # set POSTGRES_PASSWORD and JWT_SECRET (openssl rand -base64 48)
+docker compose -f docker-compose.vps.yml --env-file vps.env up -d --build
+curl http://localhost:8080/health
+```
+
+The server is then on `http://<vps-ip>:8080` (open the port in the firewall).
+
+Calls need the TURN relay (coturn, also started by this file): set `TURN_SECRET` and `TURN_URLS` in `vps.env`
+and open 3478/udp, 3478/tcp and 49160-49200/udp. The app asks `GET /calls/ice-servers` before each call and gets
+STUN plus TURN credentials that expire after `TURN_TTL_SECONDS` (default 24 h). Without TURN, calls only connect
+when the two phones can reach each other directly. On a phone, `adb logcat -s NookCall` shows the ICE servers,
+the candidate types (`host`, `srflx`, `relay`) and the connection state.
+Build the app with `-Pnook.backend=remote -Pnook.serverUrl=http://<vps-ip>:8080`.
+
+For HTTPS, point a domain's DNS A record at the VPS, set `DOMAIN` in `vps.env`, open ports 80 and 443, and add
+`--profile https` to the command above. Caddy gets the certificate and proxies HTTP and WebSocket traffic, so the app
+uses `https://<domain>`. You can then drop the `8080` port from the firewall.
+
+To update: `git pull`, then run the same `up -d --build` command. Data lives in the `pgdata` and `uploads` volumes;
+back them up before removing anything with `down -v`.

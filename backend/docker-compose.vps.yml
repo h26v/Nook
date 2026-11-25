@@ -1,0 +1,111 @@
+# Production setup for a VPS: PostgreSQL + the Nook server, files on a Docker volume (STORAGE=local),
+# and coturn so calls connect between phones behind NAT.
+#
+#   cp vps.env.example vps.env          then edit the values
+#   docker compose -f docker-compose.vps.yml --env-file vps.env up -d --build
+#
+# Add `--profile https` (and set DOMAIN in vps.env) to put Caddy in front with automatic HTTPS on ports 80/443.
+# PostgreSQL is not published on the host; only the server (and Caddy, if enabled) are reachable.
+name: nook-vps
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: nook
+      POSTGRES_USER: nook
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in vps.env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U nook -d nook"]
+      interval: 5s
+      retries: 10
+    logging: *logging
+
+  server:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # App settings (JWT_SECRET, SEED_DEMO, PUBLIC_BASE_URL, ...) come from the env file.
+    env_file:
+      - vps.env
+    # These override the env file: they describe how the containers are wired together.
+    environment:
+      DATABASE_URL: jdbc:postgresql://postgres:5432/nook
+      DATABASE_USER: nook
+      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in vps.env}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in vps.env}
+      STORAGE: local
+      UPLOAD_DIR: /app/uploads
+      # Without this the JVM only takes 25% of the container's memory, which is tight on a 1 GB VPS.
+      JAVA_OPTS: ${JAVA_OPTS:--XX:MaxRAMPercentage=60}
+    volumes:
+      - uploads:/app/uploads
+    ports:
+      - "${HTTP_PORT:-8080}:8080"
+    logging: *logging
+
+  # TURN relay for WebRTC calls. Host networking: TURN hands out the VPS's own address and a range of UDP ports,
+  # which Docker's port mapping handles badly. Open 3478/udp+tcp and 49160-49200/udp in any cloud firewall.
+  # The server signs short-lived TURN passwords with the same TURN_SECRET (see GET /calls/ice-servers).
+  coturn:
+    image: coturn/coturn:4.6
+    restart: unless-stopped
+    network_mode: host
+    command:
+      - -n
+      - --listening-port=3478
+      - --min-port=49160
+      - --max-port=49200
+      - --fingerprint
+      - --use-auth-secret
+      - --static-auth-secret=${TURN_SECRET:?Set TURN_SECRET in vps.env}
+      - --realm=nook
+      - --no-cli
+      - --no-tls
+      - --no-dtls
+      - --no-multicast-peers
+      - --log-file=stdout
+      # The relay must not become a way into the VPS's private networks (Docker, localhost services).
+      - --denied-peer-ip=0.0.0.0-0.255.255.255
+      - --denied-peer-ip=10.0.0.0-10.255.255.255
+      - --denied-peer-ip=100.64.0.0-100.127.255.255
+      - --denied-peer-ip=127.0.0.0-127.255.255.255
+      - --denied-peer-ip=169.254.0.0-169.254.255.255
+      - --denied-peer-ip=172.16.0.0-172.31.255.255
+      - --denied-peer-ip=192.168.0.0-192.168.255.255
+    logging: *logging
+
+  caddy:
+    profiles: ["https"]
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - server
+    environment:
+      DOMAIN: ${DOMAIN:-}
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    logging: *logging
+
+volumes:
+  pgdata:
+  uploads:
+  caddy_data:
+  caddy_config:

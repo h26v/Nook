@@ -1,0 +1,6 @@
+# Used by docker-compose.vps.yml with `--profile https`.
+# Caddy gets a Let's Encrypt certificate for DOMAIN and proxies HTTP and WebSocket traffic to the server.
+{$DOMAIN} {
+	encode gzip
+	reverse_proxy server:8080
+}

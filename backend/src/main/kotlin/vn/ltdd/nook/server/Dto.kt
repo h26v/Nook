@@ -92,6 +92,10 @@ data class CallLogDto(
 @Serializable data class UploadResponse(val uploadUrl: String, val fileUrl: String)
 @Serializable data class ErrorResponse(val error: String)
 
+/** One entry of WebRTC's `iceServers`. TURN entries carry short-lived credentials. */
+@Serializable data class IceServerDto(val urls: List<String>, val username: String? = null, val credential: String? = null)
+@Serializable data class IceServersResponse(val iceServers: List<IceServerDto>)
+
 // ---- WebSocket frames: {type, data} ----
 
 @Serializable data class Frame(val type: String, val data: JsonElement)
