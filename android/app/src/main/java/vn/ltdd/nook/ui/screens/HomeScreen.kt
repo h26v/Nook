@@ -25,6 +25,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -72,14 +74,21 @@ fun HomeScreen(app: AppViewModel, repository: ChatRepository) {
         PillTab(NookIcons.User, stringResource(R.string.tab_profile)),
     )
 
+    // The dock floats over the lists, so they pad their bottom by its measured height. It is taller with
+    // 3-button navigation (e.g. in landscape), so a fixed value would leave the last row hidden behind it.
+    val density = LocalDensity.current
+    var dockHeight by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(MinDockSpace) }
+    val trackDock = Modifier.onSizeChanged { dockHeight = with(density) { it.height.toDp() } }
+    val listBottom = maxOf(dockHeight, MinDockSpace) + 12.dp
+
     BoxWithConstraints(Modifier.fillMaxSize().background(Nook.Ink)) {
         val wide = maxWidth >= 720.dp
         val listPaneWidth = (maxWidth * 0.38f).coerceIn(340.dp, 440.dp)
         if (wide) {
             Row(Modifier.fillMaxSize()) {
                 Box(Modifier.width(listPaneWidth).fillMaxHeight()) {
-                    TabPane(tab, app, repository, inboxVm, inbox, openChatId, Modifier.fillMaxSize().statusBarsPadding())
-                    NavDock(tabs, tab, app::selectTab, Modifier.align(Alignment.BottomCenter))
+                    TabPane(tab, app, repository, inboxVm, inbox, openChatId, listBottom, Modifier.fillMaxSize().statusBarsPadding())
+                    NavDock(tabs, tab, app::selectTab, Modifier.align(Alignment.BottomCenter).then(trackDock))
                 }
                 Box(Modifier.width(1.dp).fillMaxHeight().background(Nook.Line))
                 AnimatedContent(
@@ -96,8 +105,8 @@ fun HomeScreen(app: AppViewModel, repository: ChatRepository) {
                 }
             }
         } else {
-            TabPane(tab, app, repository, inboxVm, inbox, openChatId, Modifier.fillMaxSize().statusBarsPadding())
-            NavDock(tabs, tab, app::selectTab, Modifier.align(Alignment.BottomCenter))
+            TabPane(tab, app, repository, inboxVm, inbox, openChatId, listBottom, Modifier.fillMaxSize().statusBarsPadding())
+            NavDock(tabs, tab, app::selectTab, Modifier.align(Alignment.BottomCenter).then(trackDock))
             // AnimatedContent keeps the old content during the exit animation, so the chat slides out smoothly.
             AnimatedContent(
                 targetState = openChatId,
@@ -143,7 +152,8 @@ private fun NavDock(tabs: List<PillTab>, selected: Int, onSelect: (Int) -> Unit,
     }
 }
 
-private val DockSpace: Dp = 120.dp
+/** Space under the lists before the dock has been measured. */
+private val MinDockSpace: Dp = 120.dp
 
 @Composable
 private fun TabPane(
@@ -153,6 +163,7 @@ private fun TabPane(
     inboxVm: InboxViewModel,
     inbox: InboxState,
     openChatId: String?,
+    bottomPadding: Dp,
     modifier: Modifier,
 ) {
     val contactIds by repository.contactIds.collectAsStateWithLifecycle()
@@ -176,14 +187,14 @@ private fun TabPane(
                 onOpenPerson = { app.openDirect(it.id) },
                 onNewChat = { app.navigate(Screen.NewChat) },
                 onNewGroup = { app.navigate(Screen.NewGroup) },
-                bottomPadding = DockSpace,
+                bottomPadding = bottomPadding,
                 onTogglePin = inboxVm::togglePin,
             )
             1 -> ContactsTab(
                 contacts = contactIds.mapNotNull { users[it] },
                 onOpenPerson = { app.openDirect(it.id) },
                 onAdd = { app.navigate(Screen.NewChat) },
-                bottomPadding = DockSpace,
+                bottomPadding = bottomPadding,
             )
             2 -> CallsTab(
                 calls = calls,
@@ -191,7 +202,7 @@ private fun TabPane(
                 users = users,
                 meId = me?.id ?: "me",
                 onCall = { id, video -> app.navigate(Screen.Call(id, video)) },
-                bottomPadding = DockSpace,
+                bottomPadding = bottomPadding,
             )
             else -> {
                 val prefs = vn.ltdd.nook.ui.LocalAppServices.current.notifications
@@ -207,7 +218,7 @@ private fun TabPane(
                     me = me,
                     onEdit = { app.navigate(Screen.EditProfile) },
                     onSignOut = repository::signOut,
-                    bottomPadding = DockSpace,
+                    bottomPadding = bottomPadding,
                     notificationsEnabled = notificationsOn,
                     onNotificationsChange = { prefs?.setEnabled(it) },
                     onChangePassword = repository::changePassword,
