@@ -43,15 +43,15 @@ fun testConfig() = AppConfig(
 )
 
 /** Runs [block] against a fresh, empty database with the full application module installed. */
-fun apiTest(block: suspend ApplicationTestBuilder.(HttpClient) -> Unit) {
+fun apiTest(config: AppConfig = testConfig(), block: suspend ApplicationTestBuilder.(HttpClient) -> Unit) {
     // Start the container (and pull the image on the first run) outside testApplication's 1 minute timeout.
     TestDb.db
-    testApplication { runApiTest(block) }
+    testApplication { runApiTest(config, block) }
 }
 
-private suspend fun ApplicationTestBuilder.runApiTest(block: suspend ApplicationTestBuilder.(HttpClient) -> Unit) {
+private suspend fun ApplicationTestBuilder.runApiTest(config: AppConfig, block: suspend ApplicationTestBuilder.(HttpClient) -> Unit) {
     TestDb.reset()
-    application { module(testConfig(), TestDb.db, closeDb = false) }
+    application { module(config, TestDb.db, closeDb = false) }
     val client = createClient {
         install(ContentNegotiation) { json(NookJson) }
         install(WebSockets)

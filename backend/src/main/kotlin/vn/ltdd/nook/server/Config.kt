@@ -36,6 +36,10 @@ data class AppConfig(
     val maxUploadBytes: Long = 25L * 1024 * 1024,
     /** Creates demo accounts and conversations on start (idempotent). */
     val seedDemo: Boolean = false,
+    /** STUN servers handed to call clients. */
+    val stunUrls: List<String> = listOf(DEFAULT_STUN),
+    /** TURN relay for calls between phones behind NAT; null when not configured. */
+    val turn: TurnConfig? = null,
 ) {
     companion object {
         fun fromEnv(env: Map<String, String> = System.getenv()): AppConfig {
@@ -58,8 +62,23 @@ data class AppConfig(
                 publicBaseUrl = env["PUBLIC_BASE_URL"]?.trimEnd('/'),
                 storage = storage,
                 seedDemo = env["SEED_DEMO"]?.toBooleanStrictOrNull() ?: false,
+                stunUrls = env["STUN_URLS"]?.let(::splitList) ?: listOf(DEFAULT_STUN),
+                turn = turnFromEnv(env),
             )
         }
+
+        const val DEFAULT_STUN = "stun:stun.l.google.com:19302"
+
+        /** TURN is on when both TURN_URLS (comma separated) and TURN_SECRET are set. */
+        internal fun turnFromEnv(env: Map<String, String>): TurnConfig? {
+            val urls = env["TURN_URLS"]?.let(::splitList).orEmpty()
+            val secret = env["TURN_SECRET"]?.takeIf { it.isNotBlank() } ?: return null
+            if (urls.isEmpty()) return null
+            val ttl = env["TURN_TTL_SECONDS"]?.toLongOrNull() ?: TurnConfig(urls, secret).ttlSeconds
+            return TurnConfig(urls, secret, ttl)
+        }
+
+        private fun splitList(value: String): List<String> = value.split(',').map { it.trim() }.filter { it.isNotEmpty() }
 
         /**
          * Accepts either JDBC settings or a `postgres://user:pass@host:port/db` URL,
