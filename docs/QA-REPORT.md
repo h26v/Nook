@@ -10,7 +10,7 @@
 
 **Lần test đầu (25/11): chưa nên release.** Có 1 lỗi crash (#1) và thiếu thông báo khi app chạy nền (#2).
 
-**Sau đợt sửa (26/11): đủ để demo và phát hành thử.** Đã sửa toàn bộ lỗi trong báo cáo, trừ hai giới hạn ghi ở bảng dưới: thanh điều hướng che dòng cuối khi xoay ngang, và việc nhận thông báo khi máy khoá lâu trên một số hãng (vivo, Xiaomi, OPPO) vẫn cần FCM. #7 không tái hiện được nên rút lại.
+**Sau đợt sửa (26/11): đủ để demo và phát hành thử.** Đã sửa toàn bộ lỗi trong báo cáo. Chỉ còn một giới hạn: trên một số hãng (vivo, Xiaomi, OPPO), muốn nhận thông báo khi máy khoá lâu thì vẫn cần FCM (#11). #7 không tái hiện được nên rút lại.
 
 ## Trạng thái sửa lỗi (26/11/2026)
 
@@ -23,7 +23,7 @@
 | 5 | Không xem được ảnh toàn màn hình | **Đã sửa.** Bấm vào ảnh để xem toàn màn hình, chụm để phóng to, chạm để đóng. |
 | 6 | Cuộc gọi bị từ chối ghi là "Gọi nhỡ" | **Đã sửa.** Server lưu lý do kết thúc (`end_reason`, migration V2). Lịch sử hiện "Đã từ chối". |
 | 7 | Mất nội dung khi sửa hồ sơ | **Rút lại.** Không tái hiện được khi test lại. |
-| 8 | Chi tiết giao diện | **Đã sửa gần hết.** Cuộc chat trống xếp theo thời gian tạo. Có màn hình trống hướng dẫn tài khoản mới. Đăng xuất hỏi xác nhận. Nhấn giữ một cuộc chat để ghim hoặc bỏ ghim, có mục "Đã ghim". **Chưa sửa:** thanh điều hướng che dòng cuối khi xoay ngang. |
+| 8 | Chi tiết giao diện | **Đã sửa.** Cuộc chat trống xếp theo thời gian tạo. Có màn hình trống hướng dẫn tài khoản mới. Đăng xuất hỏi xác nhận. Nhấn giữ một cuộc chat để ghim hoặc bỏ ghim, có mục "Đã ghim". Khoảng trống dưới danh sách giờ lấy theo chiều cao thật của thanh điều hướng, nên khi xoay ngang (máy dùng 3 nút điều hướng) dòng cuối không còn bị che. Đã kiểm tra trên LDPlayer với tab Tin nhắn và Cuộc gọi. |
 | 9 | Bảo mật và cấu hình release | **Đã sửa.** Dòng tài khoản demo chỉ hiện ở bản debug (hoặc khi build với `-Pnook.demoHint=true`). Bản release chặn HTTP không mã hoá. `/files` trả `X-Content-Type-Options: nosniff`, và file không phải ảnh/âm thanh/video/PDF/txt bị buộc tải về thay vì mở trên trình duyệt. File vẫn mở được bằng link, không cần đăng nhập (giữ nguyên để ảnh hiển thị được trong app). |
 | 10 | Lint | **Đã sửa.** `app_name` không dịch. Thêm `@SuppressLint` có giải thích cho các chỗ đã kiểm tra quyền. Đã xoá các chuỗi không còn dùng. Chỉ còn `PropertyEscape` trong `local.properties` của máy này. |
 
