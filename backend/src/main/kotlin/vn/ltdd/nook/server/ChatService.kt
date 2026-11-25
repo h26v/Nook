@@ -74,6 +74,19 @@ class ChatService(
         userById(id) ?: throw ApiException(404, "not_found")
     }
 
+    /**
+     * Replaces the password after checking the current one. The wrong current password is a 400, not a 401,
+     * so the app does not mistake it for an expired session and sign the user out.
+     */
+    suspend fun changePassword(id: UUID, current: String, new: String) {
+        if (new.length < 6) throw ApiException(400, "weak_password")
+        val hash = db.query { Users.select(Users.passwordHash).where { Users.id eq id }.singleOrNull()?.get(Users.passwordHash) }
+            ?: throw ApiException(404, "not_found")
+        if (!Passwords.verify(current, hash)) throw ApiException(400, "wrong_password")
+        val newHash = Passwords.hash(new)
+        db.query { Users.update({ Users.id eq id }) { it[passwordHash] = newHash } }
+    }
+
     suspend fun lookup(phone: String): UserDto {
         val e164 = PhoneNumbers.normalizeVn(phone) ?: throw ApiException(400, "invalid_phone")
         return db.query { Users.selectAll().where { Users.phone eq e164 }.singleOrNull()?.toUser() } ?: throw ApiException(404, "not_found")
@@ -104,7 +117,7 @@ class ChatService(
 
     suspend fun conversations(userId: UUID): List<ConversationDto> = db.query {
         memberConversationIds(userId).map { conversationFor(it, userId) }
-            .sortedByDescending { it.lastMessage?.sentAt ?: Long.MAX_VALUE }
+            .sortedByDescending { it.lastMessage?.sentAt ?: it.createdAt }
     }
 
     suspend fun conversation(id: UUID, userId: UUID): ConversationDto = db.query {
@@ -271,8 +284,12 @@ class ChatService(
         CallLogs.update({ (CallLogs.id eq callId) and CallLogs.answeredAt.isNull() }) { it[answeredAt] = now() }
     }
 
-    suspend fun endCall(callId: String) = db.query {
-        CallLogs.update({ (CallLogs.id eq callId) and CallLogs.endedAt.isNull() }) { it[endedAt] = now() }
+    /** Only the first end counts; [reason] is what the app sent (hangup, declined, busy, ...). */
+    suspend fun endCall(callId: String, reason: String? = null) = db.query {
+        CallLogs.update({ (CallLogs.id eq callId) and CallLogs.endedAt.isNull() }) {
+            it[endedAt] = now()
+            it[endReason] = reason?.take(16)
+        }
     }
 
     /** Conversation and participants of a call, used to relay signaling to the right people. */
@@ -292,6 +309,8 @@ class ChatService(
                 val direction = when {
                     row[CallLogs.callerId] == userId -> "outgoing"
                     answered != null -> "incoming"
+                    // The callee turned it down on purpose: not a missed call.
+                    row[CallLogs.endReason] == "declined" || row[CallLogs.endReason] == "busy" -> "declined"
                     else -> "missed"
                 }
                 val duration = if (answered != null && ended != null) ((ended - answered) / 1000).toInt() else 0
@@ -382,6 +401,7 @@ class ChatService(
             pinned = pinned,
             unread = unread,
             lastMessage = last,
+            createdAt = conv[Conversations.createdAt],
         )
     }
 

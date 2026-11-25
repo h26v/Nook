@@ -81,4 +81,19 @@ class AuthRoutesTest {
         val blank = client.patch("/me") { auth(s); json(UpdateProfileRequest(name = " ")) }
         assertEquals(HttpStatusCode.BadRequest, blank.status)
     }
+
+    @Test
+    fun `password can be changed with the current one`() = apiTest { client ->
+        val s = client.signUp("A", "0912345678", "secret1")
+        val wrong = client.post("/me/password") { auth(s); json(ChangePasswordRequest("nope123", "newpass1")) }
+        // 400, not 401: a wrong current password must not look like an expired session.
+        assertEquals(HttpStatusCode.BadRequest, wrong.status)
+        assertEquals("wrong_password", wrong.body<ErrorResponse>().error)
+        val weak = client.post("/me/password") { auth(s); json(ChangePasswordRequest("secret1", "123")) }
+        assertEquals("weak_password", weak.body<ErrorResponse>().error)
+
+        assertEquals(HttpStatusCode.NoContent, client.post("/me/password") { auth(s); json(ChangePasswordRequest("secret1", "newpass1")) }.status)
+        assertEquals(HttpStatusCode.Unauthorized, client.post("/auth/signin") { json(SignInRequest("0912345678", "secret1")) }.status)
+        assertEquals(HttpStatusCode.OK, client.post("/auth/signin") { json(SignInRequest("0912345678", "newpass1")) }.status)
+    }
 }

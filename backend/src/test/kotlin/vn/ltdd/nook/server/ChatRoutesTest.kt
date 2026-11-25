@@ -138,6 +138,14 @@ class ChatRoutesTest {
     }
 
     @Test
+    fun `conversations carry their creation time`() = apiTest { client ->
+        val a = client.signUp("A", "0901234567")
+        val b = client.signUp("B", "0888999000")
+        val conv: ConversationDto = client.post("/conversations/direct") { auth(a); json(DirectRequest(b.user.id)) }.body()
+        assertTrue(conv.createdAt > 0)
+    }
+
+    @Test
     fun `empty conversations have no last message`() = apiTest { client ->
         val me = client.signUp("Me", "0901234567")
         val other = client.signUp("Tram", "0888999000")

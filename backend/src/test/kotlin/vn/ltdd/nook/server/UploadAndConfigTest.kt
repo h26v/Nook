@@ -29,7 +29,18 @@ class UploadAndConfigTest {
 
         val bytes = byteArrayOf(1, 2, 3, 4)
         assertEquals(HttpStatusCode.OK, client.put(local(target.uploadUrl)) { setBody(bytes) }.status)
-        assertContentEquals(bytes, client.get(local(target.fileUrl)).bodyAsBytes())
+        val read = client.get(local(target.fileUrl))
+        assertContentEquals(bytes, read.bodyAsBytes())
+        assertEquals("nosniff", read.headers["X-Content-Type-Options"])
+        assertNull(read.headers["Content-Disposition"], "photos are shown inline")
+    }
+
+    @Test
+    fun `other uploads are served as downloads`() = apiTest { client ->
+        val me = client.signUp("Me", "0901234567")
+        val target: UploadResponse = client.post("/uploads") { auth(me); json(UploadRequest("page.html", "text/html", 4)) }.body()
+        client.put(local(target.uploadUrl)) { setBody("<b>".toByteArray()) }
+        assertEquals("attachment", client.get(local(target.fileUrl)).headers["Content-Disposition"])
     }
 
     @Test

@@ -132,6 +132,28 @@ class RealtimeTest {
     }
 
     @Test
+    fun `a call the callee declines is not shown as missed`() = apiTest { client ->
+        val a = client.signUp("A", "0901234567")
+        val b = client.signUp("B", "0888999000")
+        val conv: ConversationDto = client.post("/conversations/direct") { auth(a); json(DirectRequest(b.user.id)) }.body()
+
+        client.webSocket("/ws?token=${a.token}") {
+            val wsA = this
+            client.webSocket("/ws?token=${b.token}") {
+                wsA.next("presence")
+                wsA.emit("call.offer", CallOfferEvent.serializer(), CallOfferEvent("call4", conv.id, video = false, sdp = "s"))
+                next("call.offer")
+                emit("call.end", CallEndEvent.serializer(), CallEndEvent("call4", "declined"))
+                wsA.next("call.end")
+            }
+        }
+        val callsA: List<CallLogDto> = client.get("/calls") { auth(a) }.body()
+        val callsB: List<CallLogDto> = client.get("/calls") { auth(b) }.body()
+        assertEquals("outgoing", callsA.single().direction)
+        assertEquals("declined", callsB.single().direction)
+    }
+
+    @Test
     fun `strangers cannot start a call in someone else's conversation`() = apiTest { client ->
         val a = client.signUp("A", "0901234567")
         val b = client.signUp("B", "0888999000")
