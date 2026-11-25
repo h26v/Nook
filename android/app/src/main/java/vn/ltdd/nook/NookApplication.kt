@@ -13,6 +13,8 @@ import vn.ltdd.nook.data.remote.DataStoreTokenStore
 import vn.ltdd.nook.data.remote.RemoteChatRepository
 import vn.ltdd.nook.media.AndroidAttachmentSource
 import vn.ltdd.nook.media.VoicePlayer
+import vn.ltdd.nook.notify.BackgroundNotifier
+import vn.ltdd.nook.notify.NotificationPrefs
 import vn.ltdd.nook.ui.AppServices
 import java.util.concurrent.TimeUnit
 
@@ -41,11 +43,22 @@ class NookApplication : Application() {
         }
     }
 
+    val notificationPrefs: NotificationPrefs by lazy { NotificationPrefs(this) }
+
     val services: AppServices by lazy {
         AppServices(
             attachments = AndroidAttachmentSource(this),
             voicePlayer = VoicePlayer(this, appScope),
             calls = CallManager(repository, appScope) { listener -> WebRtcCallEngine(this, listener) },
+            notifications = notificationPrefs,
         )
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        // The fake back end has no real messages or calls to notify about.
+        if (!BuildConfig.USE_FAKE_BACKEND) {
+            BackgroundNotifier(this, repository, services.calls, notificationPrefs, appScope).start()
+        }
     }
 }

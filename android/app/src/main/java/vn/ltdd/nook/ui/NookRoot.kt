@@ -13,6 +13,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -41,6 +42,16 @@ fun NookRoot(repository: ChatRepository) {
     val top = stack.last()
 
     BackHandler(enabled = stack.size > 1 || openChatId != null || tab != 0) { app.back() }
+
+    // Opened from a message notification.
+    val requestedChat by services.openChatRequests.collectAsStateWithLifecycle()
+    val me by repository.currentUser.collectAsStateWithLifecycle()
+    LaunchedEffect(requestedChat, me) {
+        val id = requestedChat ?: return@LaunchedEffect
+        if (me == null) return@LaunchedEffect
+        services.openChatRequests.value = null
+        app.openChat(id)
+    }
 
     Box(Modifier.fillMaxSize().background(Nook.Ink)) {
         AnimatedContent(

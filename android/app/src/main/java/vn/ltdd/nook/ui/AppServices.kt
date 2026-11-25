@@ -13,6 +13,10 @@ class AppServices(
     val attachments: AttachmentSource? = null,
     val voicePlayer: VoicePlayer? = null,
     val calls: CallManager? = null,
+    /** A conversation to open, set when the user taps a message notification. */
+    val openChatRequests: kotlinx.coroutines.flow.MutableStateFlow<String?> = kotlinx.coroutines.flow.MutableStateFlow(null),
+    /** Notification settings; null in previews and tests. */
+    val notifications: vn.ltdd.nook.notify.NotificationPrefs? = null,
 )
 
 val LocalAppServices = staticCompositionLocalOf { AppServices() }

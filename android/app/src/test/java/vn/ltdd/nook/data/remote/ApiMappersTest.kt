@@ -50,6 +50,7 @@ class ApiMappersTest {
         val log = CallLogDto("k", "c", "missed", video = true, at = 1, durationSec = 0).toModel()
         assertEquals(CallDirection.Missed, log.direction)
         assertEquals(CallDirection.Incoming, log.copy().let { CallLogDto("k", "c", "incoming", false, 1, 3).toModel().direction })
+        assertEquals(CallDirection.Declined, CallLogDto("k", "c", "declined", false, 1, 0).toModel().direction)
         // Same id, same avatar color on every launch.
         assertEquals(ApiMappers.hueOf("user-1"), ApiMappers.hueOf("user-1"), 0f)
     }

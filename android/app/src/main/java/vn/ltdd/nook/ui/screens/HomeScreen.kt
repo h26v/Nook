@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -49,6 +50,19 @@ fun HomeScreen(app: AppViewModel, repository: ChatRepository) {
     val openChatId by app.openChatId.collectAsStateWithLifecycle()
     val inboxVm: InboxViewModel = viewModel { InboxViewModel(repository) }
     val inbox by inboxVm.state.collectAsStateWithLifecycle()
+
+    // Android 13+: ask once for permission to show message and call notifications.
+    val notificationPrefs = vn.ltdd.nook.ui.LocalAppServices.current.notifications
+    val askNotifications = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.RequestPermission(),
+    ) { granted -> if (!granted) notificationPrefs?.setEnabled(false) }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        val missing = android.os.Build.VERSION.SDK_INT >= 33 && notificationPrefs?.enabled?.value == true &&
+            androidx.core.content.ContextCompat.checkSelfPermission(context, android.Manifest.permission.POST_NOTIFICATIONS) !=
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (missing) askNotifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+    }
 
     val unread = (inbox.pinned + inbox.recent).sumOf { it.unread }
     val tabs = listOf(
@@ -163,6 +177,7 @@ private fun TabPane(
                 onNewChat = { app.navigate(Screen.NewChat) },
                 onNewGroup = { app.navigate(Screen.NewGroup) },
                 bottomPadding = DockSpace,
+                onTogglePin = inboxVm::togglePin,
             )
             1 -> ContactsTab(
                 contacts = contactIds.mapNotNull { users[it] },
@@ -178,12 +193,28 @@ private fun TabPane(
                 onCall = { id, video -> app.navigate(Screen.Call(id, video)) },
                 bottomPadding = DockSpace,
             )
-            else -> ProfileTab(
-                me = me,
-                onEdit = { app.navigate(Screen.EditProfile) },
-                onSignOut = repository::signOut,
-                bottomPadding = DockSpace,
-            )
+            else -> {
+                val prefs = vn.ltdd.nook.ui.LocalAppServices.current.notifications
+                val notificationsOn by (prefs?.enabled ?: kotlinx.coroutines.flow.MutableStateFlow(true)).collectAsStateWithLifecycle()
+                val ctx = androidx.compose.ui.platform.LocalContext.current
+                // Re-checked every time the screen resumes (the user may come back from Settings).
+                var backgroundAllowed by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(true) }
+                androidx.lifecycle.compose.LifecycleResumeEffect(Unit) {
+                    backgroundAllowed = vn.ltdd.nook.notify.isIgnoringBatteryOptimizations(ctx)
+                    onPauseOrDispose {}
+                }
+                ProfileTab(
+                    me = me,
+                    onEdit = { app.navigate(Screen.EditProfile) },
+                    onSignOut = repository::signOut,
+                    bottomPadding = DockSpace,
+                    notificationsEnabled = notificationsOn,
+                    onNotificationsChange = { prefs?.setEnabled(it) },
+                    onChangePassword = repository::changePassword,
+                    backgroundAllowed = backgroundAllowed,
+                    onAllowBackground = { vn.ltdd.nook.notify.requestBackgroundRun(ctx) },
+                )
+            }
         }
     }
 }

@@ -15,6 +15,7 @@ interface NookApi {
 
     @GET("me") suspend fun me(): UserDto
     @PATCH("me") suspend fun updateMe(@Body body: UpdateProfileRequest): UserDto
+    @POST("me/password") suspend fun changePassword(@Body body: ChangePasswordRequest): Response<Unit>
 
     @GET("users/lookup") suspend fun lookup(@Query("phone") phone: String): UserDto
     @GET("users/known") suspend fun knownUsers(): List<UserDto>

@@ -246,7 +246,7 @@ private fun AuthForm(state: AuthState, viewModel: AuthViewModel) {
                 .pressable(onClick = viewModel::toggleMode)
                 .padding(10.dp),
         )
-        if (!state.signUp) {
+        if (!state.signUp && vn.ltdd.nook.BuildConfig.SHOW_DEMO_HINT) {
             Text(
                 stringResource(R.string.auth_demo_hint),
                 style = MaterialTheme.typography.bodySmall,

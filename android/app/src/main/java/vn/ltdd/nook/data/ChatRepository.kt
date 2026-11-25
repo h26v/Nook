@@ -3,6 +3,7 @@ package vn.ltdd.nook.data
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.emptyFlow
 
 sealed interface AuthResult {
     data class Success(val user: User) : AuthResult
@@ -45,6 +46,18 @@ interface ChatRepository {
 
     fun markRead(conversationId: String)
     fun togglePin(conversationId: String)
+
+    /** Sends a message that failed again. Back ends that never fail sends ignore it. */
+    fun retry(conversationId: String, messageId: String) = Unit
+
+    /** New messages from other people as they arrive (used for notifications while the app is in the background). */
+    val incomingMessages: Flow<Message> get() = emptyFlow()
+
+    /**
+     * Changes the password after checking the current one.
+     * @return null on success, otherwise the error: "wrong_password", "weak_password" or "network".
+     */
+    suspend fun changePassword(current: String, new: String): String? = null
 
     /**
      * Finds an account by phone number (already normalized to E.164).

@@ -66,6 +66,7 @@ object ApiMappers {
         unread = unread,
         lastMessage = lastMessage?.toModel(baseUrl),
         hue = hueOf(id),
+        createdAt = createdAt,
     )
 
     fun CallLogDto.toModel() = CallLog(
@@ -74,6 +75,7 @@ object ApiMappers {
         direction = when (direction) {
             "incoming" -> CallDirection.Incoming
             "missed" -> CallDirection.Missed
+            "declined" -> CallDirection.Declined
             else -> CallDirection.Outgoing
         },
         video = video,

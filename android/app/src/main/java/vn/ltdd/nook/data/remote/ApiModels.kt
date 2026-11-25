@@ -27,6 +27,7 @@ data class ConversationDto(
     val pinned: Boolean = false,
     val unread: Int = 0,
     val lastMessage: MessageDto? = null,
+    val createdAt: Long = 0,
 )
 
 @Serializable
@@ -64,6 +65,7 @@ data class CallLogDto(val id: String, val conversationId: String, val direction:
 @Serializable data class AuthResponse(val accessToken: String, val refreshToken: String, val user: UserDto)
 @Serializable data class TokenPair(val accessToken: String, val refreshToken: String)
 @Serializable data class UpdateProfileRequest(val name: String? = null, val bio: String? = null)
+@Serializable data class ChangePasswordRequest(val currentPassword: String, val newPassword: String)
 @Serializable data class AddContactRequest(val userId: String)
 @Serializable data class DirectRequest(val userId: String)
 @Serializable data class GroupRequest(val title: String, val memberIds: List<String>)
