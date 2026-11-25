@@ -12,3 +12,6 @@ sealed interface CallSignal {
     /** Reasons: "hangup", "declined", "cancelled", "busy", "failed". */
     data class End(override val callId: String, val reason: String) : CallSignal
 }
+
+/** A STUN or TURN server for a call. TURN entries carry short-lived credentials from the back end. */
+data class IceServer(val urls: List<String>, val username: String? = null, val credential: String? = null)

@@ -1,6 +1,7 @@
 package vn.ltdd.nook.call
 
 import vn.ltdd.nook.data.CallSignal
+import vn.ltdd.nook.data.IceServer
 
 /** Callbacks from a [CallEngine]. Always delivered on the main thread. */
 interface CallEngineListener {
@@ -18,11 +19,11 @@ interface CallEngineListener {
  * simulation when no engine is available (fake back end, unit tests).
  */
 interface CallEngine {
-    /** Opens microphone (and camera for [video]) and creates the offer. */
-    fun startOutgoing(callId: String, conversationId: String, video: Boolean)
+    /** Opens microphone (and camera for [video]) and creates the offer. Empty [iceServers] means a default STUN server. */
+    fun startOutgoing(callId: String, conversationId: String, video: Boolean, iceServers: List<IceServer> = emptyList())
 
     /** Answers an incoming [offerSdp]. */
-    fun accept(callId: String, conversationId: String, video: Boolean, offerSdp: String)
+    fun accept(callId: String, conversationId: String, video: Boolean, offerSdp: String, iceServers: List<IceServer> = emptyList())
 
     /** Applies a signal from the other side (answer or ICE candidate). */
     fun onRemoteSignal(signal: CallSignal)

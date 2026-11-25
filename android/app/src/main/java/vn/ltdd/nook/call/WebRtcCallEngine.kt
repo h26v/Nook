@@ -4,6 +4,7 @@ import android.content.Context
 import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import android.view.View
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
@@ -28,6 +29,7 @@ import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
 import org.webrtc.audio.JavaAudioDeviceModule
 import vn.ltdd.nook.data.CallSignal
+import vn.ltdd.nook.data.IceServer
 
 /** Process-wide WebRTC objects: initialized once, shared by every call. */
 object WebRtc {
@@ -50,8 +52,11 @@ object WebRtc {
 
 /**
  * 1-1 voice or video call over WebRTC. Signaling (offer, answer, ICE) goes through [CallEngineListener.onLocalSignal]
- * and the back end's WebSocket. NAT traversal uses Google's public STUN server, which is enough when both
- * phones can reach each other (same Wi-Fi, most mobile networks); a TURN server would cover the rest.
+ * and the back end's WebSocket. NAT traversal uses the STUN/TURN servers from the back end
+ * (`GET /calls/ice-servers`); without them it falls back to Google's public STUN server, which only works
+ * when the phones can reach each other directly.
+ *
+ * ICE progress is logged under the `NookCall` tag (`adb logcat -s NookCall`).
  */
 class WebRtcCallEngine(context: Context, private val listener: CallEngineListener) : CallEngine {
     private val app = context.applicationContext
@@ -75,8 +80,8 @@ class WebRtcCallEngine(context: Context, private val listener: CallEngineListene
     private val renderers = mutableMapOf<SurfaceViewRenderer, Boolean>()
     private var released = false
 
-    override fun startOutgoing(callId: String, conversationId: String, video: Boolean) {
-        setUp(callId, conversationId, video)
+    override fun startOutgoing(callId: String, conversationId: String, video: Boolean, iceServers: List<IceServer>) {
+        setUp(callId, conversationId, video, iceServers)
         val pc = peer ?: return fail()
         pc.createOffer(sdp { offer ->
             pc.setLocalDescription(sdp {
@@ -85,8 +90,8 @@ class WebRtcCallEngine(context: Context, private val listener: CallEngineListene
         }, constraints())
     }
 
-    override fun accept(callId: String, conversationId: String, video: Boolean, offerSdp: String) {
-        setUp(callId, conversationId, video)
+    override fun accept(callId: String, conversationId: String, video: Boolean, offerSdp: String, iceServers: List<IceServer>) {
+        setUp(callId, conversationId, video, iceServers)
         val pc = peer ?: return fail()
         pc.setRemoteDescription(sdp {
             post { remoteDescriptionSet = true; drainIce() }
@@ -99,13 +104,19 @@ class WebRtcCallEngine(context: Context, private val listener: CallEngineListene
     }
 
     override fun onRemoteSignal(signal: CallSignal) {
-        val pc = peer ?: return
+        val pc = peer
+        if (pc == null) {
+            // The other side trickles candidates while this phone is still ringing: keep them for accept().
+            if (signal is CallSignal.Ice && !released) pendingIce += IceCandidate(signal.sdpMid, signal.sdpMLineIndex, signal.candidate)
+            return
+        }
         when (signal) {
             is CallSignal.Answer -> if (!remoteDescriptionSet) {
                 pc.setRemoteDescription(sdp { post { remoteDescriptionSet = true; drainIce() } }, SessionDescription(SessionDescription.Type.ANSWER, signal.sdp))
             }
             is CallSignal.Ice -> {
                 val candidate = IceCandidate(signal.sdpMid, signal.sdpMLineIndex, signal.candidate)
+                Log.d(TAG, "remote candidate ${candidateType(signal.candidate)}")
                 // Candidates can arrive before the remote description; they are applied once it is set.
                 if (remoteDescriptionSet) pc.addIceCandidate(candidate) else pendingIce += candidate
             }
@@ -119,7 +130,7 @@ class WebRtcCallEngine(context: Context, private val listener: CallEngineListene
         pendingIce.clear()
     }
 
-    private fun setUp(callId: String, conversationId: String, video: Boolean) {
+    private fun setUp(callId: String, conversationId: String, video: Boolean, iceServers: List<IceServer>) {
         this.callId = callId
         this.conversationId = conversationId
         this.withVideo = video
@@ -127,7 +138,9 @@ class WebRtcCallEngine(context: Context, private val listener: CallEngineListene
         @Suppress("DEPRECATION")
         audioManager.isSpeakerphoneOn = video
 
-        val config = PeerConnection.RTCConfiguration(listOf(PeerConnection.IceServer.builder(STUN).createIceServer())).apply {
+        val servers = iceServers.ifEmpty { listOf(IceServer(listOf(STUN))) }
+        Log.i(TAG, "call $callId: ICE servers ${servers.flatMap { it.urls }}")
+        val config = PeerConnection.RTCConfiguration(servers.map(::toRtc)).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
         }
@@ -217,12 +230,20 @@ class WebRtcCallEngine(context: Context, private val listener: CallEngineListene
         audioManager.isSpeakerphoneOn = false
     }
 
+    private fun toRtc(server: IceServer): PeerConnection.IceServer =
+        PeerConnection.IceServer.builder(server.urls).apply {
+            server.username?.let(::setUsername)
+            server.credential?.let(::setPassword)
+        }.createIceServer()
+
     private val observer = object : PeerConnection.Observer {
         override fun onIceCandidate(candidate: IceCandidate) = post {
+            Log.d(TAG, "local candidate ${candidateType(candidate.sdp)}")
             listener.onLocalSignal(CallSignal.Ice(callId, candidate.sdpMid, candidate.sdpMLineIndex, candidate.sdp))
         }
 
         override fun onConnectionChange(newState: PeerConnection.PeerConnectionState) = post {
+            Log.i(TAG, "call $callId: connection $newState")
             when (newState) {
                 PeerConnection.PeerConnectionState.CONNECTED -> listener.onConnected()
                 PeerConnection.PeerConnectionState.FAILED -> listener.onFailed()
@@ -240,9 +261,13 @@ class WebRtcCallEngine(context: Context, private val listener: CallEngineListene
         }
 
         override fun onSignalingChange(state: PeerConnection.SignalingState) = Unit
-        override fun onIceConnectionChange(state: PeerConnection.IceConnectionState) = Unit
+        override fun onIceConnectionChange(state: PeerConnection.IceConnectionState) {
+            Log.i(TAG, "call $callId: ICE $state")
+        }
         override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
-        override fun onIceGatheringChange(state: PeerConnection.IceGatheringState) = Unit
+        override fun onIceGatheringChange(state: PeerConnection.IceGatheringState) {
+            Log.d(TAG, "call $callId: gathering $state")
+        }
         override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>) = Unit
         override fun onAddStream(stream: MediaStream) = Unit
         override fun onRemoveStream(stream: MediaStream) = Unit
@@ -271,6 +296,10 @@ class WebRtcCallEngine(context: Context, private val listener: CallEngineListene
     }
 
     private companion object {
+        const val TAG = "NookCall"
         const val STUN = "stun:stun.l.google.com:19302"
+
+        /** "host", "srflx" (seen through STUN) or "relay" (TURN), read from the candidate line; addresses are not logged. */
+        fun candidateType(sdp: String): String = sdp.substringAfter(" typ ", "?").substringBefore(' ')
     }
 }

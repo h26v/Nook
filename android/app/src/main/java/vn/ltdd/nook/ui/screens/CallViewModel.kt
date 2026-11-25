@@ -120,15 +120,20 @@ class CallViewModel(
             finish(sendEnd = if (offer != null) "declined" else null)
             return
         }
-        if (offer != null) {
-            _state.update { it.copy(phase = CallPhase.Connecting) }
-            e.accept(callId, conversationId, video, offer.offerSdp)
-            pendingIce.forEach(e::onRemoteSignal)
-            pendingIce = emptyList()
-            startTimeout(CONNECT_TIMEOUT_MS)
-        } else {
-            e.startOutgoing(callId, conversationId, video)
-            startTimeout(RING_TIMEOUT_MS)
+        if (offer != null) _state.update { it.copy(phase = CallPhase.Connecting) }
+        viewModelScope.launch {
+            // TURN credentials are short-lived, so they are fetched for each call.
+            val iceServers = repository.iceServers()
+            if (_state.value.phase == CallPhase.Ended) return@launch
+            if (offer != null) {
+                e.accept(callId, conversationId, video, offer.offerSdp, iceServers)
+                pendingIce.forEach(e::onRemoteSignal)
+                pendingIce = emptyList()
+                startTimeout(CONNECT_TIMEOUT_MS)
+            } else {
+                e.startOutgoing(callId, conversationId, video, iceServers)
+                startTimeout(RING_TIMEOUT_MS)
+            }
         }
     }
 
