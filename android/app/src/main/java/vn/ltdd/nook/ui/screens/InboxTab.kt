@@ -9,7 +9,7 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -34,6 +34,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,9 +77,15 @@ fun InboxTab(
     onNewChat: () -> Unit,
     onNewGroup: () -> Unit,
     bottomPadding: Dp,
+    onTogglePin: (String) -> Unit = {},
 ) {
     val listState = rememberLazyListState()
     val meId = state.me?.id ?: "me"
+    // Long press on a chat opens a small menu to pin or unpin it.
+    var menuFor by remember { mutableStateOf<String?>(null) }
+    val pinMenu: @Composable (Conversation) -> Unit = { c ->
+        PinMenu(c, expanded = menuFor == c.id, onDismiss = { menuFor = null }, onToggle = { menuFor = null; onTogglePin(c.id) })
+    }
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
@@ -130,9 +138,22 @@ fun InboxTab(
             return@LazyColumn
         }
 
+        if (state.pinned.isEmpty() && state.recent.isEmpty()) {
+            item(key = "emptyInbox") { EmptyInbox(onNewChat, onNewGroup) }
+            return@LazyColumn
+        }
+
         if (state.pinned.isNotEmpty()) {
+            item(key = "pinnedLabel") {
+                Text(
+                    stringResource(R.string.pinned),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Nook.Mist,
+                    modifier = Modifier.padding(horizontal = 22.dp, vertical = 6.dp),
+                )
+            }
             item(key = "bento") {
-                PinnedBento(state, meId, onOpen, onNewGroup, Modifier.padding(horizontal = 16.dp).scrollReveal(listState, "bento"))
+                PinnedBento(state, meId, onOpen, onNewGroup, { menuFor = it }, pinMenu, Modifier.padding(horizontal = 16.dp).scrollReveal(listState, "bento"))
                 Spacer(Modifier.height(28.dp))
             }
         }
@@ -145,15 +166,56 @@ fun InboxTab(
             )
         }
         items(state.recent, key = { it.id }) { c ->
-            ConversationRow(
-                c,
-                state.users,
-                meId,
-                selected = c.id == selectedId,
-                onClick = { onOpen(c.id) },
-                modifier = Modifier.animateItem().scrollReveal(listState, c.id),
-            )
+            Box(Modifier.animateItem().scrollReveal(listState, c.id)) {
+                ConversationRow(
+                    c,
+                    state.users,
+                    meId,
+                    selected = c.id == selectedId,
+                    onClick = { onOpen(c.id) },
+                    onLongClick = { menuFor = c.id },
+                )
+                pinMenu(c)
+            }
         }
+    }
+}
+
+@Composable
+private fun PinMenu(c: Conversation, expanded: Boolean, onDismiss: () -> Unit, onToggle: () -> Unit) {
+    androidx.compose.material3.DropdownMenu(expanded = expanded, onDismissRequest = onDismiss, containerColor = Nook.Ink2) {
+        androidx.compose.material3.DropdownMenuItem(
+            text = { Text(stringResource(if (c.pinned) R.string.unpin else R.string.pin), color = Nook.Bone) },
+            leadingIcon = { Icon(NookIcons.Pin, null, tint = Nook.Bone, modifier = Modifier.size(18.dp)) },
+            onClick = onToggle,
+        )
+    }
+}
+
+/** First run, or an account nobody has messaged yet: say what to do instead of showing a bare heading. */
+@Composable
+private fun EmptyInbox(onNewChat: () -> Unit, onNewGroup: () -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 48.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(stringResource(R.string.inbox_empty_title), style = MaterialTheme.typography.titleLarge, color = Nook.Bone)
+        Spacer(Modifier.height(8.dp))
+        Text(
+            stringResource(R.string.inbox_empty_body),
+            style = MaterialTheme.typography.bodyMedium,
+            color = Nook.Mist,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+        )
+        Spacer(Modifier.height(22.dp))
+        vn.ltdd.nook.ui.components.NookButton(stringResource(R.string.new_chat_title), onNewChat, icon = NookIcons.Plus)
+        Spacer(Modifier.height(10.dp))
+        vn.ltdd.nook.ui.components.NookButton(
+            stringResource(R.string.new_group),
+            onNewGroup,
+            tone = vn.ltdd.nook.ui.components.ButtonTone.Ghost,
+            icon = NookIcons.Users,
+        )
     }
 }
 
@@ -164,18 +226,29 @@ fun InboxTab(
  * filled with a "new group" card, so the grid never has an empty cell.
  */
 @Composable
-private fun PinnedBento(state: InboxState, meId: String, onOpen: (String) -> Unit, onNewGroup: () -> Unit, modifier: Modifier = Modifier) {
+private fun PinnedBento(
+    state: InboxState,
+    meId: String,
+    onOpen: (String) -> Unit,
+    onNewGroup: () -> Unit,
+    onLongPress: (String) -> Unit,
+    pinMenu: @Composable (Conversation) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val pins = state.pinned
     val gap = 10.dp
     val tall = 236.dp
     Column(modifier, verticalArrangement = Arrangement.spacedBy(gap)) {
         Row(Modifier.fillMaxWidth().height(tall), horizontalArrangement = Arrangement.spacedBy(gap)) {
-            HeroPinCard(pins[0], state.users, meId, onOpen, Modifier.weight(1.12f).fillMaxSize())
+            Box(Modifier.weight(1.12f).fillMaxSize()) {
+                HeroPinCard(pins[0], state.users, meId, onOpen, onLongPress, Modifier.fillMaxSize())
+                pinMenu(pins[0])
+            }
             Column(Modifier.weight(1f).fillMaxSize(), verticalArrangement = Arrangement.spacedBy(gap)) {
                 val small = Modifier.weight(1f).fillMaxWidth()
-                pins.getOrNull(1)?.let { SmallPinCard(it, state.users, meId, onOpen, small) }
+                pins.getOrNull(1)?.let { c -> Box(small) { SmallPinCard(c, state.users, meId, onOpen, onLongPress, Modifier.fillMaxSize()); pinMenu(c) } }
                     ?: NewGroupCard(onNewGroup, small)
-                pins.getOrNull(2)?.let { SmallPinCard(it, state.users, meId, onOpen, small) }
+                pins.getOrNull(2)?.let { c -> Box(small) { SmallPinCard(c, state.users, meId, onOpen, onLongPress, Modifier.fillMaxSize()); pinMenu(c) } }
                     ?: NewGroupCard(onNewGroup, small)
             }
         }
@@ -184,7 +257,7 @@ private fun PinnedBento(state: InboxState, meId: String, onOpen: (String) -> Uni
 }
 
 @Composable
-private fun HeroPinCard(c: Conversation, users: Map<String, User>, meId: String, onOpen: (String) -> Unit, modifier: Modifier) {
+private fun HeroPinCard(c: Conversation, users: Map<String, User>, meId: String, onOpen: (String) -> Unit, onLongPress: (String) -> Unit, modifier: Modifier) {
     // While pressed, the background art slowly zooms inside its clip, like a hover on the web.
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
@@ -193,7 +266,7 @@ private fun HeroPinCard(c: Conversation, users: Map<String, User>, meId: String,
     Box(
         modifier
             .clip(RoundedCornerShape(28.dp))
-            .clickable(interactionSource = source, indication = null) { onOpen(c.id) },
+            .combinedClickable(interactionSource = source, indication = null, onLongClick = { onLongPress(c.id) }) { onOpen(c.id) },
     ) {
         GradientArt(c.hue, Modifier.fillMaxSize().graphicsLayer { scaleX = artScale; scaleY = artScale })
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.35f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.72f))))
@@ -215,14 +288,14 @@ private fun HeroPinCard(c: Conversation, users: Map<String, User>, meId: String,
 }
 
 @Composable
-private fun SmallPinCard(c: Conversation, users: Map<String, User>, meId: String, onOpen: (String) -> Unit, modifier: Modifier) {
+private fun SmallPinCard(c: Conversation, users: Map<String, User>, meId: String, onOpen: (String) -> Unit, onLongPress: (String) -> Unit, modifier: Modifier) {
     val members = c.members(users, meId)
     Column(
         modifier
             .clip(RoundedCornerShape(24.dp))
             .background(Nook.Ink2)
             .border(1.dp, Nook.Line, RoundedCornerShape(24.dp))
-            .pressable { onOpen(c.id) }
+            .pressable(onLongClick = { onLongPress(c.id) }) { onOpen(c.id) }
             .padding(14.dp),
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
@@ -312,6 +385,7 @@ fun ConversationRow(
     selected: Boolean,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
+    onLongClick: (() -> Unit)? = null,
 ) {
     val members = c.members(users, meId)
     Row(
@@ -320,7 +394,7 @@ fun ConversationRow(
             .padding(horizontal = 10.dp)
             .clip(RoundedCornerShape(22.dp))
             .background(if (selected) Nook.Ink3 else Color.Transparent)
-            .pressable(onClick = onClick)
+            .pressable(onLongClick = onLongClick, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

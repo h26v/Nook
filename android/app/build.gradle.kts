@@ -31,6 +31,9 @@ android {
 
         buildConfigField("boolean", "USE_FAKE_BACKEND", (nookBackend != "remote").toString())
         buildConfigField("String", "SERVER_URL", "\"$nookServerUrl\"")
+        // Debug builds show the demo account on the sign-in screen and may talk to a plain-HTTP server on the LAN.
+        buildConfigField("boolean", "SHOW_DEMO_HINT", nookProp("nook.demoHint", "true"))
+        manifestPlaceholders["networkSecurityConfig"] = "@xml/network_security_config_dev"
     }
 
     // Release signing reads android/keystore.properties (never committed). Without it, release builds
@@ -52,6 +55,11 @@ android {
         release {
             isMinifyEnabled = false
             signingConfig = releaseSigning
+            // Release builds hide the demo password and only allow HTTPS, unless asked for (e.g. a LAN demo):
+            //   -Pnook.demoHint=true   -Pnook.allowHttp=true
+            buildConfigField("boolean", "SHOW_DEMO_HINT", nookProp("nook.demoHint", "false"))
+            manifestPlaceholders["networkSecurityConfig"] =
+                if (nookProp("nook.allowHttp", "false") == "true") "@xml/network_security_config_dev" else "@xml/network_security_config"
         }
     }
 

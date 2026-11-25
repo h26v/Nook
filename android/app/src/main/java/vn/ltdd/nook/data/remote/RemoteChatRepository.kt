@@ -93,9 +93,17 @@ class RemoteChatRepository(
     private val _messages = MutableStateFlow<Map<String, List<Message>>>(emptyMap())
     private val loaded = ConcurrentHashMap.newKeySet<String>()
 
+    private val _incoming = MutableSharedFlow<Message>(extraBufferCapacity = 64)
+    override val incomingMessages: Flow<Message> = _incoming.asSharedFlow()
+
     private val _callSignals = MutableSharedFlow<CallSignal>(extraBufferCapacity = 64)
     override val callSignals: SharedFlow<CallSignal> = _callSignals.asSharedFlow()
     override val supportsRealCalls: Boolean = true
+
+    /** Sends that failed, keyed by the local message id, so they can be retried with the same clientId. */
+    private val failedSends = ConcurrentHashMap<String, PendingSend>()
+
+    private class PendingSend(val conversationId: String, val clientId: String, val work: suspend () -> Unit)
 
     private val typingClear = ConcurrentHashMap<String, Job>()
     private val lastTypingSent = ConcurrentHashMap<String, Long>()
@@ -168,10 +176,15 @@ class RemoteChatRepository(
         _messages.value = emptyMap()
         loaded.clear()
         lastReadSent.clear()
+        failedSends.clear()
     }
 
-    /** Loads everything the home screen shows. Each part fails independently. */
-    private suspend fun refreshAll() = withContext(scope.coroutineContext) {
+    /**
+     * Loads everything the home screen shows. Each part fails independently.
+     * @param announceNew after a reconnect: publish the newest message of each chat that changed while we were
+     *   offline, so a notification still appears for messages missed while the socket was down.
+     */
+    private suspend fun refreshAll(announceNew: Boolean = false) = withContext(scope.coroutineContext) {
         val known = async { runCatching { api.knownUsers() }.getOrNull() }
         val contacts = async { runCatching { api.contacts() }.getOrNull() }
         val convs = async { runCatching { api.conversations() }.getOrNull() }
@@ -181,14 +194,27 @@ class RemoteChatRepository(
             putUsers(list)
             _contactIds.value = list.map { it.id }.toSet()
         }
-        convs.await()?.let { list -> _conversations.value = mergeConversations(list.map { it.toModel(baseUrl) }) }
+        convs.await()?.let { list ->
+            val fresh = list.map { it.toModel(baseUrl) }
+            if (announceNew) {
+                val before = _conversations.value.associateBy { it.id }
+                fresh.forEach { c ->
+                    val last = c.lastMessage ?: return@forEach
+                    val previous = before[c.id]?.lastMessage
+                    val isNewer = previous == null || (previous.id != last.id && previous.sentAt < last.sentAt)
+                    if (last.senderId != meId && c.unread > 0 && isNewer) _incoming.tryEmit(last)
+                }
+            }
+            _conversations.value = mergeConversations(fresh)
+        }
         calls.await()?.let { list -> _calls.value = list.map { it.toModel() } }
     }
 
-    /** After a reconnect: reload lists and the history of conversations already open. */
-    private suspend fun catchUp() {
-        refreshAll()
+    /** After a reconnect: reload lists and the history of conversations already open, then resend what failed. */
+    internal suspend fun catchUp() {
+        refreshAll(announceNew = true)
         loaded.toList().forEach { loadHistory(it) }
+        failedSends.keys.toList().forEach { id -> failedSends[id]?.let { retry(it.conversationId, id) } }
     }
 
     private fun putUsers(list: List<UserDto>) {
@@ -227,22 +253,41 @@ class RemoteChatRepository(
             setStatus(conversationId, LOCAL + clientId, MessageStatus.Failed)
             return
         }
-        deliver(conversationId, clientId, dto)
+        attempt(conversationId, clientId) { deliver(conversationId, clientId, dto) }
     }
 
     override suspend fun sendAttachment(conversationId: String, attachment: Attachment) {
         val clientId = newClientId()
         addLocal(conversationId, clientId, attachment.toBody(attachment.localUri))
-        try {
+        attempt(conversationId, clientId) {
             val bytes = attachment.read()
             val target = api.createUpload(UploadRequest(attachment.fileName, attachment.mimeType, bytes.size.toLong()))
             upload(target.uploadUrl, bytes, attachment.mimeType)
             val body = attachment.toBody(target.fileUrl).toDto(attachment.width, attachment.height)!!
             deliver(conversationId, clientId, body)
+        }
+    }
+
+    /**
+     * Runs one send. On failure the message is marked Failed and kept for [retry]; the same clientId is
+     * reused, so a retry after a lost response cannot create a duplicate on the server.
+     */
+    private suspend fun attempt(conversationId: String, clientId: String, work: suspend () -> Unit) {
+        val localId = LOCAL + clientId
+        try {
+            work()
+            failedSends.remove(localId)
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
-            setStatus(conversationId, LOCAL + clientId, MessageStatus.Failed)
+            failedSends[localId] = PendingSend(conversationId, clientId, work)
+            setStatus(conversationId, localId, MessageStatus.Failed)
         }
+    }
+
+    override fun retry(conversationId: String, messageId: String) {
+        val pending = failedSends.remove(messageId) ?: return
+        setStatus(pending.conversationId, messageId, MessageStatus.Sending)
+        scope.launch { attempt(pending.conversationId, pending.clientId, pending.work) }
     }
 
     private suspend fun upload(url: String, bytes: ByteArray, mimeType: String) = withContext(Dispatchers.IO) {
@@ -250,14 +295,10 @@ class RemoteChatRepository(
         base.newCall(request).execute().use { res -> if (!res.isSuccessful) throw IOException("upload failed: ${res.code}") }
     }
 
+    /** Stores the message on the server; throws when it cannot (the caller marks it Failed). */
     private suspend fun deliver(conversationId: String, clientId: String, body: MessageBodyDto) {
-        try {
-            val stored = api.send(conversationId, SendMessageRequest(clientId, body))
-            upsert(stored.toModel(baseUrl), clientId)
-        } catch (e: Exception) {
-            if (e is kotlinx.coroutines.CancellationException) throw e
-            setStatus(conversationId, LOCAL + clientId, MessageStatus.Failed)
-        }
+        val stored = api.send(conversationId, SendMessageRequest(clientId, body))
+        upsert(stored.toModel(baseUrl), clientId)
     }
 
     private fun addLocal(conversationId: String, clientId: String, body: MessageBody) {
@@ -374,6 +415,17 @@ class RemoteChatRepository(
         }
     }
 
+    override suspend fun changePassword(current: String, new: String): String? = try {
+        val res = api.changePassword(ChangePasswordRequest(current, new))
+        if (res.isSuccessful) {
+            null
+        } else {
+            runCatching { res.errorBody()?.string()?.let { ApiJson.decodeFromString(ErrorResponse.serializer(), it).error } }.getOrNull() ?: "network"
+        }
+    } catch (_: IOException) {
+        "network"
+    }
+
     override fun logCall(conversationId: String, video: Boolean, durationSec: Int) {
         // The server records calls from signaling; give it a moment, then reload the history.
         scope.launch {
@@ -450,6 +502,7 @@ class RemoteChatRepository(
         val isNew = _messages.value[message.conversationId].orEmpty().none { it.id == message.id }
         upsert(message, dto.clientId)
         if (message.senderId != meId && isNew) {
+            _incoming.tryEmit(message)
             typingClear.remove(message.conversationId)?.cancel()
             updateConversation(message.conversationId) { c ->
                 c.copy(unread = c.unread + 1, typingUserId = if (c.typingUserId == message.senderId) null else c.typingUserId)

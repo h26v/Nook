@@ -42,7 +42,7 @@ object SearchText {
     }
 }
 
-class InboxViewModel(repository: ChatRepository) : ViewModel() {
+class InboxViewModel(private val repository: ChatRepository) : ViewModel() {
     private val query = MutableStateFlow("")
 
     val state: StateFlow<InboxState> = combine(
@@ -53,7 +53,7 @@ class InboxViewModel(repository: ChatRepository) : ViewModel() {
         query,
     ) { me, users, conversations, contacts, q ->
         val meId = me?.id ?: "me"
-        val sorted = conversations.sortedByDescending { it.lastMessage?.sentAt ?: Long.MAX_VALUE }
+        val sorted = conversations.sortedByDescending { it.activityAt }
         fun titleOf(c: Conversation) = if (c.isGroup) c.title else users[c.memberIds.firstOrNull { it != meId }]?.name.orEmpty()
         val matchedConversations = if (q.isBlank()) emptyList() else sorted.filter { c ->
             val last = (c.lastMessage?.body as? MessageBody.Text)?.text.orEmpty()
@@ -79,4 +79,6 @@ class InboxViewModel(repository: ChatRepository) : ViewModel() {
     fun onQuery(value: String) {
         query.value = value
     }
+
+    fun togglePin(conversationId: String) = repository.togglePin(conversationId)
 }

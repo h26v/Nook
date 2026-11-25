@@ -121,7 +121,6 @@
     <string name="lang_vi">Tiếng Việt</string>
     <string name="lang_en">English</string>
     <string name="notifications">Thông báo</string>
-    <string name="privacy">Quyền riêng tư và bảo mật</string>
     <string name="change_password">Đổi mật khẩu</string>
     <string name="sign_out">Đăng xuất</string>
     <string name="save">Lưu</string>
@@ -130,9 +129,7 @@
     <string name="invite_body">Nook vui hơn khi có những người bạn thật sự hay nói chuyện.</string>
     <string name="invite_cta">Mời bạn bè</string>
     <string name="invite_message">Vào Nook nhắn tin với mình nhé, êm lắm.</string>
-    <string name="coming_soon">Có khi kết nối máy chủ</string>
     <string name="error_network">Không kết nối được máy chủ. Kiểm tra mạng nhé.</string>
-    <string name="not_sent">Chưa gửi được</string>
     <string name="recording">Đang ghi âm</string>
     <string name="recording_cancel">Huỷ ghi âm</string>
     <string name="call_incoming_voice">Cuộc gọi thoại đến</string>
@@ -141,4 +138,23 @@
     <string name="call_decline">Từ chối</string>
     <string name="call_connecting">Đang kết nối</string>
     <string name="call_ended">Cuộc gọi đã kết thúc</string>
+    <string name="no_camera_app">Máy không có ứng dụng chụp ảnh</string>
+    <string name="not_sent_retry">Chưa gửi được · Chạm để gửi lại</string>
+    <string name="inbox_empty_title">Chưa có cuộc trò chuyện nào</string>
+    <string name="inbox_empty_body">Tìm bạn bè bằng số điện thoại, hoặc rủ vài người vào một nhóm.</string>
+    <string name="call_declined">Đã từ chối</string>
+    <string name="channel_messages">Tin nhắn</string>
+    <string name="channel_calls">Cuộc gọi đến</string>
+    <string name="channel_connection">Kết nối nền</string>
+    <string name="connection_title">Nook đang kết nối</string>
+    <string name="connection_body">Giữ cho tin nhắn và cuộc gọi vẫn đến khi bạn đóng app</string>
+    <string name="sign_out_confirm_title">Đăng xuất?</string>
+    <string name="sign_out_confirm_body">Bạn sẽ cần số điện thoại và mật khẩu để đăng nhập lại.</string>
+    <string name="label_current_password">Mật khẩu hiện tại</string>
+    <string name="label_new_password">Mật khẩu mới</string>
+    <string name="label_confirm_password">Nhập lại mật khẩu mới</string>
+    <string name="password_changed">Đã đổi mật khẩu</string>
+    <string name="error_password_mismatch">Hai mật khẩu không khớp</string>
+    <string name="error_wrong_password">Mật khẩu hiện tại không đúng</string>
+    <string name="allow_background">Cho phép Nook chạy nền</string>
 </resources>

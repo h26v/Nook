@@ -134,4 +134,7 @@ class ChatViewModel(
     fun markRead() = repository.markRead(conversationId)
 
     fun togglePin() = repository.togglePin(conversationId)
+
+    /** Sends a failed message again (tap on "not sent"). */
+    fun retry(messageId: String) = repository.retry(conversationId, messageId)
 }

@@ -1,9 +1,22 @@
 package vn.ltdd.nook.ui.screens
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.launch
+import vn.ltdd.nook.ui.components.NookField
 import android.content.Intent
 import android.widget.Toast
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -124,6 +137,7 @@ private fun CallRow(call: CallLog, conv: Conversation, users: Map<String, User>,
         CallDirection.Incoming -> Triple(NookIcons.ArrowDownLeft, R.string.call_incoming, Nook.Sea)
         CallDirection.Outgoing -> Triple(NookIcons.ArrowUpRight, R.string.call_outgoing, Nook.Mist)
         CallDirection.Missed -> Triple(NookIcons.ArrowDownLeft, R.string.call_missed, Nook.Danger)
+        CallDirection.Declined -> Triple(NookIcons.ArrowDownLeft, R.string.call_declined, Nook.Mist)
     }
     Row(
         modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 10.dp),
@@ -165,11 +179,38 @@ fun ProfileTab(
     onEdit: () -> Unit,
     onSignOut: () -> Unit,
     bottomPadding: Dp,
+    notificationsEnabled: Boolean = true,
+    onNotificationsChange: (Boolean) -> Unit = {},
+    /** False while Android may stop the background connection; shows a row that asks to allow it. */
+    backgroundAllowed: Boolean = true,
+    onAllowBackground: () -> Unit = {},
+    onChangePassword: suspend (current: String, new: String) -> String? = { _, _ -> null },
 ) {
     val context = LocalContext.current
-    var notifications by rememberSaveable { mutableStateOf(true) }
-    val comingSoon = stringResource(R.string.coming_soon)
     val inviteText = stringResource(R.string.invite_message)
+    var confirmSignOut by rememberSaveable { mutableStateOf(false) }
+    var changingPassword by rememberSaveable { mutableStateOf(false) }
+    val askNotifications = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        onNotificationsChange(granted)
+    }
+    fun setNotifications(on: Boolean) {
+        val needsPermission = on && Build.VERSION.SDK_INT >= 33 &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        if (needsPermission) askNotifications.launch(Manifest.permission.POST_NOTIFICATIONS) else onNotificationsChange(on)
+    }
+    if (confirmSignOut) {
+        AlertDialog(
+            onDismissRequest = { confirmSignOut = false },
+            containerColor = Nook.Ink2,
+            title = { Text(stringResource(R.string.sign_out_confirm_title), color = Nook.Bone) },
+            text = { Text(stringResource(R.string.sign_out_confirm_body), color = Nook.Mist) },
+            confirmButton = {
+                TextButton(onClick = { confirmSignOut = false; onSignOut() }) { Text(stringResource(R.string.sign_out), color = Nook.Danger) }
+            },
+            dismissButton = { TextButton(onClick = { confirmSignOut = false }) { Text(stringResource(R.string.cancel), color = Nook.Bone) } },
+        )
+    }
+    if (changingPassword) ChangePasswordDialog(onChangePassword, onClose = { changingPassword = false })
     Column(
         Modifier
             .fillMaxSize()
@@ -201,8 +242,8 @@ fun ProfileTab(
             SettingRow(NookIcons.Globe, stringResource(R.string.language), Nook.Iris) { LanguageToggle() }
             SettingRow(NookIcons.Bell, stringResource(R.string.notifications), Nook.Ember) {
                 Switch(
-                    checked = notifications,
-                    onCheckedChange = { notifications = it },
+                    checked = notificationsEnabled,
+                    onCheckedChange = ::setNotifications,
                     colors = SwitchDefaults.colors(
                         checkedThumbColor = Nook.Ink,
                         checkedTrackColor = Nook.Bone,
@@ -212,13 +253,15 @@ fun ProfileTab(
                     ),
                 )
             }
-            SettingRow(NookIcons.Lock, stringResource(R.string.privacy), Nook.Sea, onClick = { Toast.makeText(context, comingSoon, Toast.LENGTH_SHORT).show() }) {
+            if (notificationsEnabled && !backgroundAllowed) {
+                SettingRow(NookIcons.Bell, stringResource(R.string.allow_background), Nook.Ember, labelColor = Nook.Ember, onClick = onAllowBackground) {
+                    Icon(NookIcons.ChevronRight, null, tint = Nook.Mist, modifier = Modifier.size(18.dp))
+                }
+            }
+            SettingRow(NookIcons.Lock, stringResource(R.string.change_password), Nook.Sea, onClick = { changingPassword = true }) {
                 Icon(NookIcons.ChevronRight, null, tint = Nook.Mist, modifier = Modifier.size(18.dp))
             }
-            SettingRow(NookIcons.Edit, stringResource(R.string.change_password), Nook.Bone, onClick = { Toast.makeText(context, comingSoon, Toast.LENGTH_SHORT).show() }) {
-                Icon(NookIcons.ChevronRight, null, tint = Nook.Mist, modifier = Modifier.size(18.dp))
-            }
-            SettingRow(NookIcons.LogOut, stringResource(R.string.sign_out), Nook.Danger, labelColor = Nook.Danger, onClick = onSignOut, divider = false) {}
+            SettingRow(NookIcons.LogOut, stringResource(R.string.sign_out), Nook.Danger, labelColor = Nook.Danger, onClick = { confirmSignOut = true }, divider = false) {}
         }
 
         Spacer(Modifier.height(40.dp))
@@ -248,6 +291,61 @@ fun ProfileTab(
         }
         Spacer(Modifier.height(24.dp))
     }
+}
+
+/** Current password, then the new one twice. Errors from the server are shown under the fields. */
+@Composable
+private fun ChangePasswordDialog(onChange: suspend (String, String) -> String?, onClose: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var current by remember { mutableStateOf("") }
+    var new by remember { mutableStateOf("") }
+    var confirm by remember { mutableStateOf("") }
+    var error by remember { mutableStateOf<Int?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    val done = stringResource(R.string.password_changed)
+    AlertDialog(
+        onDismissRequest = { if (!busy) onClose() },
+        containerColor = Nook.Ink2,
+        title = { Text(stringResource(R.string.change_password), color = Nook.Bone) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                NookField(current, { current = it; error = null }, stringResource(R.string.label_current_password), password = true)
+                NookField(new, { new = it; error = null }, stringResource(R.string.label_new_password), password = true)
+                NookField(confirm, { confirm = it; error = null }, stringResource(R.string.label_confirm_password), password = true)
+                error?.let { Text(stringResource(it), color = Nook.Danger, style = MaterialTheme.typography.bodySmall) }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = !busy && current.isNotEmpty() && new.isNotEmpty(),
+                onClick = {
+                    error = when {
+                        new.length < 6 -> R.string.error_password_short
+                        new != confirm -> R.string.error_password_mismatch
+                        else -> null
+                    }
+                    if (error == null) {
+                        busy = true
+                        scope.launch {
+                            val result = onChange(current, new)
+                            busy = false
+                            when (result) {
+                                null -> {
+                                    Toast.makeText(context, done, Toast.LENGTH_SHORT).show()
+                                    onClose()
+                                }
+                                "wrong_password" -> error = R.string.error_wrong_password
+                                "weak_password" -> error = R.string.error_password_short
+                                else -> error = R.string.error_network
+                            }
+                        }
+                    }
+                },
+            ) { Text(stringResource(R.string.save), color = Nook.Bone) }
+        },
+        dismissButton = { TextButton(enabled = !busy, onClick = onClose) { Text(stringResource(R.string.cancel), color = Nook.Mist) } },
+    )
 }
 
 @Composable

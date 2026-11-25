@@ -82,9 +82,14 @@ data class Conversation(
     val lastMessage: Message? = null,
     val typingUserId: String? = null,
     val hue: Float = 20f,
-)
+    /** Epoch millis; orders conversations that have no messages yet. 0 when unknown. */
+    val createdAt: Long = 0,
+) {
+    /** Most recent activity, used to order the inbox: the last message, else when the chat was created. */
+    val activityAt: Long get() = lastMessage?.sentAt ?: createdAt.takeIf { it > 0 } ?: Long.MAX_VALUE
+}
 
-enum class CallDirection { Incoming, Outgoing, Missed }
+enum class CallDirection { Incoming, Outgoing, Missed, Declined }
 
 data class CallLog(
     val id: String,

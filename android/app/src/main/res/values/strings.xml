@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Nook</string>
+    <string name="app_name" translatable="false">Nook</string>
 
     <!-- Welcome -->
     <string name="welcome_title_lead">A quiet corner for</string>
@@ -125,7 +125,6 @@
     <string name="lang_vi">Tiếng Việt</string>
     <string name="lang_en">English</string>
     <string name="notifications">Notifications</string>
-    <string name="privacy">Privacy and security</string>
     <string name="change_password">Change password</string>
     <string name="sign_out">Sign out</string>
     <string name="save">Save</string>
@@ -134,9 +133,7 @@
     <string name="invite_body">Nook is better with the friends you actually talk to.</string>
     <string name="invite_cta">Invite friends</string>
     <string name="invite_message">Join me on Nook, a calm place to chat.</string>
-    <string name="coming_soon">Available once the server is connected</string>
     <string name="error_network">Can\'t reach the server. Check your connection.</string>
-    <string name="not_sent">Not sent</string>
     <string name="recording">Recording</string>
     <string name="recording_cancel">Cancel recording</string>
     <string name="call_incoming_voice">Incoming voice call</string>
@@ -145,4 +142,23 @@
     <string name="call_decline">Decline</string>
     <string name="call_connecting">Connecting</string>
     <string name="call_ended">Call ended</string>
+    <string name="no_camera_app">No camera app on this device</string>
+    <string name="not_sent_retry">Not sent · Tap to retry</string>
+    <string name="inbox_empty_title">No conversations yet</string>
+    <string name="inbox_empty_body">Find a friend by phone number, or bring a few people together in a group.</string>
+    <string name="call_declined">Declined</string>
+    <string name="channel_messages">Messages</string>
+    <string name="channel_calls">Incoming calls</string>
+    <string name="channel_connection">Background connection</string>
+    <string name="connection_title">Nook is connected</string>
+    <string name="connection_body">Keeps messages and calls arriving while the app is closed</string>
+    <string name="sign_out_confirm_title">Sign out?</string>
+    <string name="sign_out_confirm_body">You will need your phone number and password to sign in again.</string>
+    <string name="label_current_password">Current password</string>
+    <string name="label_new_password">New password</string>
+    <string name="label_confirm_password">Repeat new password</string>
+    <string name="password_changed">Password changed</string>
+    <string name="error_password_mismatch">The two passwords do not match</string>
+    <string name="error_wrong_password">Current password is wrong</string>
+    <string name="allow_background">Allow Nook to run in the background</string>
 </resources>

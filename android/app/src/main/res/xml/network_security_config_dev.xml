@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Debug builds (and release builds made with -Pnook.allowHttp=true): the demo server may run over plain HTTP
+  on the local network (emulator host 10.0.2.2, a laptop's LAN IP) and in MinIO. The deployed server uses HTTPS.
+-->
+<network-security-config xmlns:tools="http://schemas.android.com/tools" tools:ignore="InsecureBaseConfiguration">
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

@@ -203,6 +203,67 @@ class RemoteChatRepositoryTest {
     }
 
     @Test
+    fun `a failed message can be sent again with the same clientId`() = runBlocking {
+        routes["GET /conversations"] = { json(ApiJson.encodeToString(listOf(ConversationDto("c1", false, memberIds = listOf("me", "u8"))))) }
+        routes["GET /conversations/c1/messages"] = { json("[]") }
+        routes["POST /conversations/c1/messages"] = { json("""{"error":"boom"}""", 500) }
+        val repo = repo()
+        repo.signIn("0901234567", "123456")
+        repo.send("c1", MessageBody.Text("hello"))
+        val failed = repo.messages("c1").first().single()
+        assertEquals(MessageStatus.Failed, failed.status)
+
+        routes["POST /conversations/c1/messages"] = {
+            json(MessageDto.serializer(), MessageDto("42", "client-1", "c1", "me", 1000, "sent", MessageBodyDto.Text("hello")))
+        }
+        repo.retry("c1", failed.id)
+        eventually { runBlocking { repo.messages("c1").first() }.singleOrNull()?.id == "42" }
+        assertEquals(MessageStatus.Sent, repo.messages("c1").first().single().status)
+        val posts = requests.filter { it.method == "POST" && it.url.encodedPath == "/conversations/c1/messages" }
+        assertEquals(2, posts.size)
+        assertTrue(posts.all { it.body!!.utf8().contains("\"clientId\":\"client-1\"") })
+    }
+
+    @Test
+    fun `change password reports the server's reason`() = runBlocking {
+        val repo = repo()
+        repo.signIn("0901234567", "123456")
+        routes["POST /me/password"] = { json("""{"error":"wrong_password"}""", 400) }
+        assertEquals("wrong_password", repo.changePassword("nope12", "newpass1"))
+        // A wrong current password is not an expired session: still signed in.
+        assertEquals("me", repo.currentUser.value?.id)
+        routes["POST /me/password"] = { noContent() }
+        assertNull(repo.changePassword("123456", "newpass1"))
+    }
+
+    @Test
+    fun `messages missed while offline are announced after reconnecting`() = runBlocking {
+        val old = MessageDto("1", "a", "c1", "me", 1, "sent", MessageBodyDto.Text("hi"))
+        routes["GET /conversations"] = { json(ApiJson.encodeToString(listOf(ConversationDto("c1", false, memberIds = listOf("me", "u8"), lastMessage = old)))) }
+        val repo = repo()
+        repo.signIn("0901234567", "123456")
+        val missed = MessageDto("2", "b", "c1", "u8", 2, "sent", MessageBodyDto.Text("while you were away"))
+        routes["GET /conversations"] = {
+            json(ApiJson.encodeToString(listOf(ConversationDto("c1", false, memberIds = listOf("me", "u8"), unread = 1, lastMessage = missed))))
+        }
+        val received = scope.async { repo.incomingMessages.first() }
+        delay(100)
+        repo.catchUp()
+        assertEquals("2", withTimeout(2_000) { received.await() }.id)
+    }
+
+    @Test
+    fun `messages from others are published for notifications`() = runBlocking {
+        routes["GET /conversations"] = { json(ApiJson.encodeToString(listOf(ConversationDto("c1", false, memberIds = listOf("me", "u8"))))) }
+        val repo = repo()
+        repo.signIn("0901234567", "123456")
+        val received = scope.async { repo.incomingMessages.first() }
+        delay(100)
+        repo.handle(frame("message.new", ApiJson.encodeToString(MessageDto.serializer(), MessageDto("9", "x", "c1", "u8", 1, "sent", MessageBodyDto.Text("hey")))))
+        assertEquals("9", withTimeout(2_000) { received.await() }.id)
+    }
+
+    @Test
     fun `attachments are uploaded to the presigned url before sending`() = runBlocking {
         routes["GET /conversations"] = { json(ApiJson.encodeToString(listOf(ConversationDto("c1", false, memberIds = listOf("me", "u8"))))) }
         routes["GET /conversations/c1/messages"] = { json("[]") }

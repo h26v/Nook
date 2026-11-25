@@ -3,7 +3,10 @@ package vn.ltdd.nook.call
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import vn.ltdd.nook.data.CallSignal
 import vn.ltdd.nook.data.ChatRepository
@@ -20,7 +23,7 @@ data class IncomingCall(val callId: String, val conversationId: String, val vide
  */
 class CallManager(
     private val repository: ChatRepository,
-    scope: CoroutineScope,
+    private val scope: CoroutineScope,
     private val engineFactory: ((CallEngineListener) -> CallEngine)?,
 ) {
     private val _incoming = MutableStateFlow<IncomingCall?>(null)
@@ -29,6 +32,12 @@ class CallManager(
     /** The call currently on screen, if any. */
     @Volatile var activeCallId: String? = null
         private set
+
+    private val _active = MutableStateFlow<String?>(null)
+
+    /** True while a call rings or is on screen; the Activity may then show over the lock screen. */
+    val inCall: StateFlow<Boolean> = combine(_incoming, _active) { ringing, active -> ringing != null || active != null }
+        .stateIn(scope, SharingStarted.Eagerly, false)
 
     private val bufferedIce = mutableMapOf<String, MutableList<CallSignal.Ice>>()
 
@@ -64,12 +73,24 @@ class CallManager(
     /** The call screen took over [callId]: returns ICE candidates received so far. */
     fun attach(callId: String): List<CallSignal.Ice> {
         activeCallId = callId
+        _active.value = callId
         if (_incoming.value?.callId == callId) _incoming.value = null
         return bufferedIce.remove(callId).orEmpty()
     }
 
     fun detach(callId: String) {
-        if (activeCallId == callId) activeCallId = null
+        if (activeCallId == callId) {
+            activeCallId = null
+            _active.value = null
+        }
+        bufferedIce.remove(callId)
+    }
+
+    /** Declines a ringing call without opening the app (the "Decline" button of the call notification). */
+    fun decline(callId: String) {
+        if (_incoming.value?.callId != callId) return
+        repository.sendCallSignal(CallSignal.End(callId, "declined"))
+        _incoming.value = null
         bufferedIce.remove(callId)
     }
 

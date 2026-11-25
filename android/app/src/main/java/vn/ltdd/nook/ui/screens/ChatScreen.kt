@@ -61,6 +61,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.transformable
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -133,10 +136,17 @@ fun ChatScreen(
     val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { viewModel.sendFileUri(it.toString()) }
     }
+    val noCameraApp = stringResource(R.string.no_camera_app)
     fun launchCamera() {
         val uri = viewModel.newCameraUri() ?: return
         cameraUri = uri
-        takePhoto.launch(Uri.parse(uri))
+        // Some devices and emulators have no app that handles IMAGE_CAPTURE.
+        try {
+            takePhoto.launch(Uri.parse(uri))
+        } catch (_: android.content.ActivityNotFoundException) {
+            cameraUri = null
+            android.widget.Toast.makeText(context, noCameraApp, android.widget.Toast.LENGTH_SHORT).show()
+        }
     }
     val askMic = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) viewModel.toggleRecording()
@@ -166,6 +176,7 @@ fun ChatScreen(
     }
     val listState = rememberLazyListState()
     var trayOpen by rememberSaveable { mutableStateOf(false) }
+    var viewingPhoto by rememberSaveable { mutableStateOf<String?>(null) }
 
     // Reversed list (newest at index 0) keeps the view anchored to the bottom like a real chat app.
     val reversed = remember(state.messages) { state.messages.asReversed() }
@@ -225,8 +236,12 @@ fun ChatScreen(
                                 lastOfGroup = lastOfGroup,
                                 animateIn = initialIds.value?.contains(m.id) == false,
                                 maxWidth = bubbleMax,
+                                onOpenPhoto = { viewingPhoto = it },
                             )
-                            if (isLatestMine) StatusLine(m.status)
+                            // A failed message always shows its status, with a way to send it again.
+                            if (isLatestMine || (mine && m.status == MessageStatus.Failed)) {
+                                StatusLine(m.status, onRetry = { viewModel.retry(m.id) })
+                            }
                         }
                     }
                     if (state.messages.isEmpty() && conv != null) {
@@ -256,9 +271,52 @@ fun ChatScreen(
             )
         }
     }
+    viewingPhoto?.let { url -> PhotoViewer(url, onClose = { viewingPhoto = null }) }
 }
 
 private fun sameDay(a: Long, b: Long): Boolean = Format.dayKey(a) == Format.dayKey(b)
+
+/** Full-screen photo: pinch to zoom, drag to pan, tap or Back to close. */
+@Composable
+private fun PhotoViewer(url: String, onClose: () -> Unit) {
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onClose,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        var scale by remember { mutableStateOf(1f) }
+        var offset by remember { mutableStateOf(Offset.Zero) }
+        val transform = androidx.compose.foundation.gestures.rememberTransformableState { zoom, pan, _ ->
+            scale = (scale * zoom).coerceIn(1f, 5f)
+            offset = if (scale == 1f) Offset.Zero else offset + pan
+        }
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black)
+                .pointerInput(Unit) { detectTapGestures(onTap = { onClose() }) }
+                .transformable(transform),
+            contentAlignment = Alignment.Center,
+        ) {
+            AsyncImage(
+                model = url,
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize().graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                    translationX = offset.x
+                    translationY = offset.y
+                },
+            )
+            IconCircle(
+                NookIcons.Close,
+                stringResource(R.string.cancel),
+                onClose,
+                modifier = Modifier.align(Alignment.TopStart).statusBarsPadding().padding(14.dp),
+            )
+        }
+    }
+}
 
 @Composable
 private fun ChatHeader(state: ChatState, showBack: Boolean, onBack: () -> Unit, onCall: (Boolean) -> Unit) {
@@ -327,13 +385,21 @@ private fun DayDivider(at: Long) {
 }
 
 @Composable
-private fun StatusLine(status: MessageStatus) {
-    Row(Modifier.fillMaxWidth().padding(top = 4.dp, end = 4.dp), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+private fun StatusLine(status: MessageStatus, onRetry: () -> Unit) {
+    val failed = status == MessageStatus.Failed
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp, end = 4.dp)
+            .then(if (failed) Modifier.pressable(onClick = onRetry) else Modifier),
+        horizontalArrangement = Arrangement.End,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         val (icon, label, color) = when (status) {
             MessageStatus.Sending -> Triple(NookIcons.Check, R.string.sending, Nook.Mist)
             MessageStatus.Sent -> Triple(NookIcons.Check, R.string.sent, Nook.Mist)
             MessageStatus.Seen -> Triple(NookIcons.CheckDouble, R.string.seen, Nook.Sea)
-            MessageStatus.Failed -> Triple(NookIcons.Close, R.string.not_sent, Nook.Danger)
+            MessageStatus.Failed -> Triple(NookIcons.Close, R.string.not_sent_retry, Nook.Danger)
         }
         AnimatedContent(Triple(icon, label, color), transitionSpec = { fadeIn() togetherWith fadeOut() }, label = "statusLine") { (ic, lb, col) ->
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -357,6 +423,7 @@ private fun MessageRow(
     lastOfGroup: Boolean,
     animateIn: Boolean,
     maxWidth: androidx.compose.ui.unit.Dp,
+    onOpenPhoto: (String) -> Unit,
 ) {
     // New messages spring out from the sender's corner.
     val anim = remember(message.id) { Animatable(if (animateIn) 0f else 1f) }
@@ -399,7 +466,7 @@ private fun MessageRow(
             }
             when (val body = message.body) {
                 is MessageBody.Text -> TextBubble(body.text, message.sentAt, mine, shape)
-                is MessageBody.Photo -> PhotoBubble(body, message.sentAt, shape, maxWidth)
+                is MessageBody.Photo -> PhotoBubble(body, message.sentAt, shape, maxWidth, onOpenPhoto)
                 is MessageBody.FileDoc -> FileBubble(body, mine, shape)
                 is MessageBody.Voice -> VoiceBubble(body, message.id, mine, shape)
             }
@@ -425,12 +492,14 @@ private fun TextBubble(text: String, at: Long, mine: Boolean, shape: RoundedCorn
 }
 
 @Composable
-private fun PhotoBubble(body: MessageBody.Photo, at: Long, shape: RoundedCornerShape, maxWidth: androidx.compose.ui.unit.Dp) {
+private fun PhotoBubble(body: MessageBody.Photo, at: Long, shape: RoundedCornerShape, maxWidth: androidx.compose.ui.unit.Dp, onOpen: (String) -> Unit) {
+    val url = body.url
     Box(
         Modifier
             .width(maxWidth.coerceAtMost(250.dp))
             .aspectRatio(body.aspect)
-            .clip(shape),
+            .clip(shape)
+            .then(if (url != null) Modifier.pressable { onOpen(url) } else Modifier),
     ) {
         GradientArt(body.hue, Modifier.fillMaxSize())
         // The generated art doubles as the placeholder while the real photo loads.

@@ -80,6 +80,17 @@ class ViewModelsTest {
     }
 
     @Test
+    fun `chats without messages are ordered by when they were created`() {
+        val old = vn.ltdd.nook.data.Conversation("a", listOf("me", "u1"), isGroup = false, createdAt = 1_000)
+        val fresh = vn.ltdd.nook.data.Conversation("b", listOf("me", "u2"), isGroup = false, createdAt = 9_000)
+        val active = vn.ltdd.nook.data.Conversation(
+            "c", listOf("me", "u3"), isGroup = false, createdAt = 500,
+            lastMessage = vn.ltdd.nook.data.Message("m", "c", "u3", vn.ltdd.nook.data.MessageBody.Text("hi"), sentAt = 5_000),
+        )
+        assertEquals(listOf("b", "c", "a"), listOf(old, fresh, active).sortedByDescending { it.activityAt }.map { it.id })
+    }
+
+    @Test
     fun `inbox splits pinned chats and searches without diacritics`() = runTest(dispatcher) {
         val repository = repo(backgroundScope)
         repository.signIn("0901234567", "123456")
