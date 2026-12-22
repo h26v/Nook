@@ -51,12 +51,17 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import vn.ltdd.nook.R
 import vn.ltdd.nook.data.User
 import vn.ltdd.nook.ui.theme.Nook
 
@@ -287,6 +292,26 @@ fun NookField(
             )
         }
     }
+}
+
+/** [NookField] for a username: shows the "@" and turns off the keyboard's corrections. */
+@Composable
+fun UsernameField(value: String, onValueChange: (String) -> Unit, label: String, error: String?, modifier: Modifier = Modifier) {
+    NookField(
+        value = value,
+        onValueChange = onValueChange,
+        label = label,
+        placeholder = stringResource(R.string.hint_username),
+        error = error,
+        keyboardOptions = KeyboardOptions(
+            capitalization = KeyboardCapitalization.None,
+            autoCorrectEnabled = false,
+            keyboardType = KeyboardType.Ascii,
+            imeAction = ImeAction.Next,
+        ),
+        leading = { Text("@", style = MaterialTheme.typography.bodyLarge, color = Nook.Mist) },
+        modifier = modifier,
+    )
 }
 
 @Composable

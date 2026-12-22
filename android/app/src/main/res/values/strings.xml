@@ -14,16 +14,19 @@
         <item>Photos and files</item>
         <item>Voice notes</item>
         <item>Video calls</item>
-        <item>Find friends by phone</item>
+        <item>Find friends by username</item>
     </string-array>
 
     <!-- Auth -->
     <string name="auth_signin_title">Welcome back</string>
     <string name="auth_signin_body">Sign in with the phone number linked to your Nook account.</string>
     <string name="auth_signup_title">Create your account</string>
-    <string name="auth_signup_body">Friends find you by your phone number. We never show it publicly.</string>
+    <string name="auth_signup_body">Friends find you by your username or phone number. Your number stays between you and people who already have it.</string>
     <string name="label_phone">Phone number</string>
     <string name="label_password">Password</string>
+    <string name="label_username">Username</string>
+    <string name="label_username_optional">Username (optional)</string>
+    <string name="hint_username" translatable="false">minh_anh</string>
     <string name="label_display_name">Display name</string>
     <string name="hint_phone">0901 234 567</string>
     <string name="hint_name">Your name</string>
@@ -33,6 +36,8 @@
     <string name="auth_demo_hint">Demo account: 0901 234 567 / 123456</string>
     <string name="error_phone_invalid">Enter a valid Vietnamese mobile number</string>
     <string name="error_password_short">Use at least 6 characters</string>
+    <string name="error_username_invalid">Use 3 to 20 letters without accents, digits or underscores, starting with a letter</string>
+    <string name="error_username_taken">This username is already taken</string>
     <string name="error_name_empty">Tell us what to call you</string>
     <string name="error_wrong_credentials">Phone number or password is incorrect</string>
     <string name="error_phone_taken">This number already has an account</string>
@@ -87,9 +92,10 @@
 
     <!-- New chat / contacts -->
     <string name="new_chat_title">Start a conversation</string>
-    <string name="add_by_phone">Find by phone number</string>
+    <string name="find_friend">Find by username or phone number</string>
+    <string name="hint_find_friend">Username or number</string>
     <string name="find">Find</string>
-    <string name="result_not_found">No Nook account uses this number yet.</string>
+    <string name="result_not_found">No Nook account matches that.</string>
     <string name="action_message">Message</string>
     <string name="action_add_contact">Add contact</string>
     <string name="in_contacts">In your contacts</string>
@@ -145,7 +151,7 @@
     <string name="no_camera_app">No camera app on this device</string>
     <string name="not_sent_retry">Not sent · Tap to retry</string>
     <string name="inbox_empty_title">No conversations yet</string>
-    <string name="inbox_empty_body">Find a friend by phone number, or bring a few people together in a group.</string>
+    <string name="inbox_empty_body">Find a friend by username or phone number, or bring a few people together in a group.</string>
     <string name="call_declined">Declined</string>
     <string name="channel_messages">Messages</string>
     <string name="channel_calls">Incoming calls</string>

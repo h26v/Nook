@@ -11,6 +11,8 @@ sealed interface AuthResult {
     data object InvalidPhone : AuthResult
     data object WrongCredentials : AuthResult
     data object PhoneTaken : AuthResult
+    data object InvalidUsername : AuthResult
+    data object UsernameTaken : AuthResult
     /** The server could not be reached. */
     data object NetworkError : AuthResult
 }
@@ -44,7 +46,9 @@ interface ChatRepository {
     fun messages(conversationId: String): Flow<List<Message>>
 
     suspend fun signIn(phone: String, password: String): AuthResult
-    suspend fun signUp(name: String, phone: String, password: String): AuthResult
+
+    /** @param username blank lets the back end make one from [name]. */
+    suspend fun signUp(name: String, phone: String, password: String, username: String = ""): AuthResult
     fun signOut()
 
     suspend fun send(conversationId: String, body: MessageBody)
@@ -76,6 +80,16 @@ interface ChatRepository {
      * @throws java.io.IOException if the server cannot be reached.
      */
     suspend fun findByPhone(e164: String): User?
+
+    /**
+     * Finds an account by username (already normalized with [Usernames.normalize]). The phone number is only
+     * included when the current user already knows it.
+     * @return null if nobody has that username.
+     * @throws java.io.IOException if the server cannot be reached.
+     */
+    suspend fun findByUsername(username: String): User?
+
+    /** Adds someone to the current user's own contacts. One-way, like a phone book: nothing to accept. */
     fun addContact(userId: String)
 
     /** Returns the id of the direct conversation with [userId], creating it if needed. */
@@ -83,6 +97,12 @@ interface ChatRepository {
     suspend fun createGroup(title: String, memberIds: List<String>): String
 
     fun updateProfile(name: String, bio: String)
+
+    /**
+     * Changes the current user's username.
+     * @return null on success, otherwise the error: "invalid_username", "username_taken" or "network".
+     */
+    suspend fun changeUsername(username: String): String?
 
     /** Records a finished call. The remote back end records calls itself from signaling, so it only refreshes. */
     fun logCall(conversationId: String, video: Boolean, durationSec: Int)

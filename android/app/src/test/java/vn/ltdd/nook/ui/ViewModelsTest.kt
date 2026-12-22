@@ -26,6 +26,7 @@ import vn.ltdd.nook.data.User
 import vn.ltdd.nook.data.remote.MemoryTokenStore
 import vn.ltdd.nook.ui.screens.AuthViewModel
 import vn.ltdd.nook.ui.screens.ChatViewModel
+import vn.ltdd.nook.ui.screens.EditProfileViewModel
 import vn.ltdd.nook.ui.screens.InboxViewModel
 import vn.ltdd.nook.ui.screens.LookupResult
 import vn.ltdd.nook.ui.screens.PeopleViewModel
@@ -127,25 +128,83 @@ class ViewModelsTest {
     }
 
     @Test
-    fun `phone lookup - invalid then not found then found`() = runTest(dispatcher) {
+    fun `friend lookup by phone - invalid then not found then found`() = runTest(dispatcher) {
         val repository = repo(backgroundScope)
         repository.signIn("0901234567", "123456")
         val vm = PeopleViewModel(repository)
         backgroundScope.launch { vm.state.collect {} }
 
-        vm.onPhone("123")
+        vm.onQuery("123")
         vm.lookup()
-        assertEquals(LookupResult.Invalid, vm.state.value.lookup)
-        vm.onPhone("0900000000")
+        assertEquals(LookupResult.InvalidPhone, vm.state.value.lookup)
+        vm.onQuery("0900000000")
         vm.lookup()
         assertEquals(LookupResult.NotFound, vm.state.value.lookup)
-        vm.onPhone("0888 999 000")
+        vm.onQuery("0888 999 000")
         vm.lookup()
         val found = vm.state.value.lookup as LookupResult.Found
         assertEquals("u8", found.user.id)
         assertFalse(found.isContact)
         vm.addContact("u8")
         assertTrue((vm.state.value.lookup as LookupResult.Found).isContact)
+    }
+
+    @Test
+    fun `friend lookup by username`() = runTest(dispatcher) {
+        val repository = repo(backgroundScope)
+        repository.signIn("0901234567", "123456")
+        val vm = PeopleViewModel(repository)
+        backgroundScope.launch { vm.state.collect {} }
+
+        vm.onQuery("hồ")
+        vm.lookup()
+        assertEquals(LookupResult.InvalidUsername, vm.state.value.lookup)
+        vm.onQuery("nobody_here")
+        vm.lookup()
+        assertEquals(LookupResult.NotFound, vm.state.value.lookup)
+        vm.onQuery(" @HoNgocTram")
+        vm.lookup()
+        assertEquals("u8", (vm.state.value.lookup as LookupResult.Found).user.id)
+        vm.addContact("u8")
+        assertTrue(vm.state.value.contacts.any { it.id == "u8" })
+    }
+
+    @Test
+    fun `sign-up shows a taken username under its field`() = runTest(dispatcher) {
+        val repository = repo(backgroundScope)
+        val vm = AuthViewModel(repository, signUp = true)
+        vm.onName("Lan")
+        vm.onPhone("0911222333")
+        vm.onPassword("123456")
+        vm.onUsername("1lan")
+        assertFalse(vm.validate())
+        assertEquals(R.string.error_username_invalid, vm.state.value.usernameError)
+        vm.onUsername("lequochuy")
+        vm.submit()
+        assertEquals(R.string.error_username_taken, vm.state.value.usernameError)
+        assertNull(repository.currentUser.value)
+        vm.onUsername("")
+        vm.submit()
+        assertNotNull(repository.currentUser.value)
+    }
+
+    @Test
+    fun `edit profile stays open until the username is accepted`() = runTest(dispatcher) {
+        val repository = repo(backgroundScope)
+        repository.signIn("0901234567", "123456")
+        val vm = EditProfileViewModel(repository)
+        assertEquals("hoangduong", vm.username.value)
+        var saved = 0
+        vm.name.value = "Dương"
+        vm.onUsername("lequochuy")
+        vm.save { saved++ }
+        assertEquals(R.string.error_username_taken, vm.usernameError.value)
+        assertEquals(0, saved)
+        assertEquals("Hoàng Dương", repository.currentUser.value?.name)
+        vm.onUsername("@Duong99")
+        vm.save { saved++ }
+        assertEquals(1, saved)
+        assertEquals("duong99" to "Dương", repository.currentUser.value?.let { it.username to it.name })
     }
 
     @Test

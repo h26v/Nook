@@ -12,16 +12,18 @@
         <item>Ảnh và tệp</item>
         <item>Tin nhắn thoại</item>
         <item>Gọi video</item>
-        <item>Tìm bạn qua số điện thoại</item>
+        <item>Tìm bạn qua tên người dùng</item>
     </string-array>
 
     <!-- Auth -->
     <string name="auth_signin_title">Chào mừng trở lại</string>
     <string name="auth_signin_body">Đăng nhập bằng số điện thoại đã gắn với tài khoản Nook.</string>
     <string name="auth_signup_title">Tạo tài khoản</string>
-    <string name="auth_signup_body">Bạn bè tìm bạn qua số điện thoại. Số của bạn không bao giờ hiển thị công khai.</string>
+    <string name="auth_signup_body">Bạn bè tìm bạn qua tên người dùng hoặc số điện thoại. Chỉ ai đã biết số của bạn mới thấy số đó.</string>
     <string name="label_phone">Số điện thoại</string>
     <string name="label_password">Mật khẩu</string>
+    <string name="label_username">Tên người dùng</string>
+    <string name="label_username_optional">Tên người dùng (không bắt buộc)</string>
     <string name="label_display_name">Tên hiển thị</string>
     <string name="hint_phone">0901 234 567</string>
     <string name="hint_name">Tên của bạn</string>
@@ -31,6 +33,8 @@
     <string name="auth_demo_hint">Tài khoản demo: 0901 234 567 / 123456</string>
     <string name="error_phone_invalid">Nhập số di động Việt Nam hợp lệ</string>
     <string name="error_password_short">Tối thiểu 6 ký tự</string>
+    <string name="error_username_invalid">Dùng 3 đến 20 chữ cái không dấu, chữ số hoặc gạch dưới, bắt đầu bằng chữ cái</string>
+    <string name="error_username_taken">Tên người dùng này đã có người dùng</string>
     <string name="error_name_empty">Cho mọi người biết gọi bạn là gì</string>
     <string name="error_wrong_credentials">Sai số điện thoại hoặc mật khẩu</string>
     <string name="error_phone_taken">Số này đã có tài khoản</string>
@@ -84,9 +88,10 @@
 
     <!-- New chat / contacts -->
     <string name="new_chat_title">Bắt đầu trò chuyện</string>
-    <string name="add_by_phone">Tìm theo số điện thoại</string>
+    <string name="find_friend">Tìm theo tên người dùng hoặc số điện thoại</string>
+    <string name="hint_find_friend">Tên người dùng hoặc số</string>
     <string name="find">Tìm</string>
-    <string name="result_not_found">Chưa có tài khoản Nook nào dùng số này.</string>
+    <string name="result_not_found">Không có tài khoản Nook nào khớp.</string>
     <string name="action_message">Nhắn tin</string>
     <string name="action_add_contact">Thêm liên hệ</string>
     <string name="in_contacts">Đã có trong danh bạ</string>
@@ -141,7 +146,7 @@
     <string name="no_camera_app">Máy không có ứng dụng chụp ảnh</string>
     <string name="not_sent_retry">Chưa gửi được · Chạm để gửi lại</string>
     <string name="inbox_empty_title">Chưa có cuộc trò chuyện nào</string>
-    <string name="inbox_empty_body">Tìm bạn bè bằng số điện thoại, hoặc rủ vài người vào một nhóm.</string>
+    <string name="inbox_empty_body">Tìm bạn bè bằng tên người dùng hoặc số điện thoại, hoặc rủ vài người vào một nhóm.</string>
     <string name="call_declined">Đã từ chối</string>
     <string name="channel_messages">Tin nhắn</string>
     <string name="channel_calls">Cuộc gọi đến</string>

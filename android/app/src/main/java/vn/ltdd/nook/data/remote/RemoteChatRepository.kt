@@ -37,6 +37,7 @@ import vn.ltdd.nook.data.MessageBody
 import vn.ltdd.nook.data.MessageStatus
 import vn.ltdd.nook.data.PhoneNumbers
 import vn.ltdd.nook.data.User
+import vn.ltdd.nook.data.Usernames
 import vn.ltdd.nook.data.remote.ApiMappers.toDto
 import vn.ltdd.nook.data.remote.ApiMappers.toModel
 import java.io.IOException
@@ -197,9 +198,10 @@ class RemoteChatRepository(
         return authenticate { api.signIn(SignInRequest(e164, password)) }
     }
 
-    override suspend fun signUp(name: String, phone: String, password: String): AuthResult {
+    override suspend fun signUp(name: String, phone: String, password: String, username: String): AuthResult {
         val e164 = PhoneNumbers.normalizeVn(phone) ?: return AuthResult.InvalidPhone
-        return authenticate { api.signUp(SignUpRequest(name.trim(), e164, password)) }
+        val handle = if (username.isBlank()) null else Usernames.normalize(username) ?: return AuthResult.InvalidUsername
+        return authenticate { api.signUp(SignUpRequest(name.trim(), e164, password, handle)) }
     }
 
     private suspend fun authenticate(call: suspend () -> AuthResponse): AuthResult = try {
@@ -213,6 +215,8 @@ class RemoteChatRepository(
         when (errorCode(e)) {
             "phone_taken" -> AuthResult.PhoneTaken
             "invalid_phone" -> AuthResult.InvalidPhone
+            "username_taken" -> AuthResult.UsernameTaken
+            "invalid_username" -> AuthResult.InvalidUsername
             "wrong_credentials" -> AuthResult.WrongCredentials
             else -> if (e.code() == 401) AuthResult.WrongCredentials else AuthResult.NetworkError
         }
@@ -282,7 +286,14 @@ class RemoteChatRepository(
 
     private fun putUsers(list: List<UserDto>) {
         val me = meId
-        _users.update { current -> current + list.associate { dto -> dto.id to dto.toModel().let { u -> if (u.id == me) u.copy(online = true) else u } } }
+        _users.update { current ->
+            current + list.associate { dto ->
+                val user = dto.toModel()
+                // A number typed into the search is known here before the server records that we know it.
+                val phone = user.phone.ifEmpty { current[user.id]?.phone.orEmpty() }
+                user.id to user.copy(phone = phone, online = user.online || user.id == me)
+            }
+        }
     }
 
     /** Keeps local-only details (typing) when the server list replaces the conversations. */
@@ -434,8 +445,12 @@ class RemoteChatRepository(
 
     // ---------------------------------------------------------------- people and conversations
 
-    override suspend fun findByPhone(e164: String): User? = try {
-        val dto = api.lookup(e164)
+    override suspend fun findByPhone(e164: String): User? = lookup { api.lookup(phone = e164) }
+
+    override suspend fun findByUsername(username: String): User? = lookup { api.lookup(username = username) }
+
+    private suspend fun lookup(call: suspend () -> UserDto): User? = try {
+        val dto = call()
         putUsers(listOf(dto))
         dto.toModel().takeIf { it.id != meId }
     } catch (e: HttpException) {
@@ -443,12 +458,19 @@ class RemoteChatRepository(
     }
 
     override fun addContact(userId: String) {
+        if (userId in _contactIds.value) return
         _contactIds.update { it + userId }
-        scope.launch { runCatching { api.addContact(AddContactRequest(userId)) } }
+        scope.launch {
+            val saved = runCatching { api.addContact(AddContactRequest(userId, knownPhone(userId))).isSuccessful }.getOrDefault(false)
+            if (!saved) _contactIds.update { it - userId }
+        }
     }
 
+    /** Telling the server that we already know someone's number keeps it visible to us in contacts. */
+    private fun knownPhone(userId: String): String? = _users.value[userId]?.phone?.ifEmpty { null }
+
     override suspend fun openDirect(userId: String): String {
-        val conv = api.openDirect(DirectRequest(userId)).toModel(baseUrl)
+        val conv = api.openDirect(DirectRequest(userId, knownPhone(userId))).toModel(baseUrl)
         putConversation(conv)
         _contactIds.update { it + userId }
         return conv.id
@@ -471,6 +493,15 @@ class RemoteChatRepository(
         scope.launch {
             runCatching { api.updateMe(UpdateProfileRequest(updated.name, updated.bio)) }.onSuccess { saveMe(it) }
         }
+    }
+
+    override suspend fun changeUsername(username: String): String? = try {
+        saveMe(api.updateMe(UpdateProfileRequest(username = username)))
+        null
+    } catch (e: HttpException) {
+        errorCode(e) ?: "network"
+    } catch (_: IOException) {
+        "network"
     }
 
     override suspend fun changePassword(current: String, new: String): String? = try {

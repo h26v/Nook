@@ -33,19 +33,19 @@ class FakeChatRepository(
 
     private fun nextId(prefix: String) = "$prefix${idCounter++}"
 
-    private val me = User("me", "Hoàng Dương", "+84901234567", "Android dev, thích cà phê sữa đá.", hue = 22f, online = true)
+    private val me = User("me", "Hoàng Dương", "+84901234567", "Android dev, thích cà phê sữa đá.", hue = 22f, online = true, username = "hoangduong")
 
     private val seedUsers = listOf(
         me,
-        User("u1", "Nguyễn Minh Anh", "+84912345678", "Đang chạy deadline", hue = 12f, online = true),
-        User("u2", "Trần Bảo Ngọc", "+84987654321", "Thiết kế giao diện", hue = 275f),
-        User("u3", "Lê Quốc Huy", "+84933221100", "Back end, Ktor, Postgres", hue = 165f, online = true),
-        User("u4", "Phạm Thu Hà", "+84977001122", hue = 330f),
-        User("u5", "Võ Gia Bảo", "+84966554433", "Tester bất đắc dĩ", hue = 205f),
-        User("u6", "Đặng Khánh Linh", "+84355667788", hue = 45f, online = true),
-        User("u7", "Bùi Tuấn Kiệt", "+84702223344", hue = 120f),
-        // Not in contacts yet: used to demo "add a user by phone number".
-        User("u8", "Hồ Ngọc Trâm", "+84888999000", "Mới dùng Nook", hue = 300f),
+        User("u1", "Nguyễn Minh Anh", "+84912345678", "Đang chạy deadline", hue = 12f, online = true, username = "nguyenminhanh"),
+        User("u2", "Trần Bảo Ngọc", "+84987654321", "Thiết kế giao diện", hue = 275f, username = "tranbaongoc"),
+        User("u3", "Lê Quốc Huy", "+84933221100", "Back end, Ktor, Postgres", hue = 165f, online = true, username = "lequochuy"),
+        User("u4", "Phạm Thu Hà", "+84977001122", hue = 330f, username = "phamthuha"),
+        User("u5", "Võ Gia Bảo", "+84966554433", "Tester bất đắc dĩ", hue = 205f, username = "vogiabao"),
+        User("u6", "Đặng Khánh Linh", "+84355667788", hue = 45f, online = true, username = "dangkhanhlinh"),
+        User("u7", "Bùi Tuấn Kiệt", "+84702223344", hue = 120f, username = "buituankiet"),
+        // Not in contacts yet: used to demo "add a user by phone number or username".
+        User("u8", "Hồ Ngọc Trâm", "+84888999000", "Mới dùng Nook", hue = 300f, username = "hongoctram"),
     )
 
     /** Demo passwords keyed by phone number (only ever held in memory by this mock). */
@@ -57,7 +57,8 @@ class FakeChatRepository(
     private val _sessionReady = MutableStateFlow(profiles == null)
     override val sessionReady: StateFlow<Boolean> = _sessionReady.asStateFlow()
 
-    private val _users = MutableStateFlow(seedUsers.associateBy { it.id })
+    // Like the real back end, a stranger's phone number stays hidden until someone looks them up by it.
+    private val _users = MutableStateFlow(seedUsers.associate { it.id to if (it.id == "u8") it.copy(phone = "") else it })
     override val users: StateFlow<Map<String, User>> = _users.asStateFlow()
 
     private val _contactIds = MutableStateFlow(setOf("u1", "u2", "u3", "u4", "u5", "u6", "u7"))
@@ -159,11 +160,13 @@ class FakeChatRepository(
         return AuthResult.Success(user)
     }
 
-    override suspend fun signUp(name: String, phone: String, password: String): AuthResult {
+    override suspend fun signUp(name: String, phone: String, password: String, username: String): AuthResult {
         val e164 = PhoneNumbers.normalizeVn(phone) ?: return AuthResult.InvalidPhone
+        val handle = if (username.isBlank()) me.username else Usernames.normalize(username) ?: return AuthResult.InvalidUsername
         if (passwords.containsKey(e164)) return AuthResult.PhoneTaken
+        if (isTaken(handle)) return AuthResult.UsernameTaken
         // Mock only: a new account takes over the "me" seed data so the demo has conversations.
-        val user = me.copy(name = name.trim(), phone = e164, bio = "")
+        val user = me.copy(name = name.trim(), phone = e164, bio = "", username = handle)
         passwords[e164] = password
         setMe(user)
         profiles?.saveProfile(user)
@@ -248,8 +251,16 @@ class FakeChatRepository(
 
     override fun togglePin(conversationId: String) = updateConversation(conversationId) { it.copy(pinned = !it.pinned) }
 
-    override suspend fun findByPhone(e164: String): User? =
-        _users.value.values.firstOrNull { it.phone == e164 && it.id != _currentUser.value?.id }
+    override suspend fun findByPhone(e164: String): User? {
+        val found = seedUsers.firstOrNull { it.phone == e164 && it.id != me.id } ?: return null
+        _users.update { it + (found.id to found) }
+        return found
+    }
+
+    override suspend fun findByUsername(username: String): User? =
+        _users.value.values.firstOrNull { it.username == username && it.id != me.id }
+
+    private fun isTaken(username: String) = seedUsers.any { it.username == username && it.id != me.id }
 
     override fun addContact(userId: String) {
         _contactIds.update { it + userId }
@@ -281,6 +292,16 @@ class FakeChatRepository(
         val updated = user.copy(name = name.trim().ifEmpty { user.name }, bio = bio.trim())
         setMe(updated)
         scope.launch { profiles?.saveProfile(updated) }
+    }
+
+    override suspend fun changeUsername(username: String): String? {
+        val user = _currentUser.value ?: return "network"
+        val handle = Usernames.normalize(username) ?: return "invalid_username"
+        if (isTaken(handle)) return "username_taken"
+        val updated = user.copy(username = handle)
+        setMe(updated)
+        profiles?.saveProfile(updated)
+        return null
     }
 
     override fun logCall(conversationId: String, video: Boolean, durationSec: Int) {

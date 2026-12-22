@@ -62,6 +62,7 @@ import vn.ltdd.nook.data.CallLog
 import vn.ltdd.nook.data.Conversation
 import vn.ltdd.nook.data.PhoneNumbers
 import vn.ltdd.nook.data.User
+import vn.ltdd.nook.data.Usernames
 import vn.ltdd.nook.ui.Format
 import vn.ltdd.nook.ui.components.Avatar
 import vn.ltdd.nook.ui.components.ButtonTone
@@ -104,7 +105,7 @@ fun ContactsTab(contacts: List<User>, onOpenPerson: (User) -> Unit, onAdd: () ->
                 onClick = { onOpenPerson(u) },
                 modifier = Modifier.animateItem().scrollReveal(listState, u.id),
             ) {
-                Text(PhoneNumbers.formatVn(u.phone), style = MaterialTheme.typography.labelSmall, color = Nook.Mist)
+                Text(if (u.phone.isEmpty()) Usernames.display(u.username) else PhoneNumbers.formatVn(u.phone), style = MaterialTheme.typography.labelSmall, color = Nook.Mist)
             }
         }
     }
@@ -222,7 +223,12 @@ fun ProfileTab(
             Avatar(me, 108.dp)
             Spacer(Modifier.height(16.dp))
             Text(me?.name.orEmpty(), style = MaterialTheme.typography.headlineMedium, color = Nook.Bone, textAlign = TextAlign.Center)
-            Text(me?.phone?.let(PhoneNumbers::formatVn).orEmpty(), style = MaterialTheme.typography.bodyMedium, color = Nook.Mist)
+            Text(
+                listOf(Usernames.display(me?.username.orEmpty()), me?.phone?.let(PhoneNumbers::formatVn).orEmpty()).filter { it.isNotEmpty() }.joinToString(" · "),
+                style = MaterialTheme.typography.bodyMedium,
+                color = Nook.Mist,
+                textAlign = TextAlign.Center,
+            )
             if (!me?.bio.isNullOrBlank()) {
                 Spacer(Modifier.height(8.dp))
                 Text(me?.bio.orEmpty(), style = MaterialTheme.typography.bodyLarge, color = Nook.Bone.copy(alpha = 0.85f), textAlign = TextAlign.Center)

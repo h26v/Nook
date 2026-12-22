@@ -63,7 +63,7 @@ class InboxViewModel(private val repository: ChatRepository) : ViewModel() {
         }
         val digits = q.filter(Char::isDigit)
         val matchedPeople = if (q.isBlank()) emptyList() else contacts.mapNotNull { users[it] }.filter { u ->
-            SearchText.matches(u.name, q) ||
+            SearchText.matches(u.name, q) || SearchText.matches(u.username, q.trim().removePrefix("@")) ||
                 (digits.length >= 3 && (u.phone.contains(digits) || PhoneNumbers.formatVn(u.phone).replace(" ", "").contains(digits)))
         }
         InboxState(

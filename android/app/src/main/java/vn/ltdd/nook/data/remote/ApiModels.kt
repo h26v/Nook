@@ -16,7 +16,16 @@ val ApiJson = Json {
 // Wire shapes from the API contract (docs/HANDOFF.md). Kept separate from the UI models in data/Models.kt.
 
 @Serializable
-data class UserDto(val id: String, val name: String, val phone: String, val bio: String = "", val avatarUrl: String? = null, val online: Boolean = false)
+data class UserDto(
+    val id: String,
+    val name: String,
+    /** Empty when the server keeps it private from us (someone we did not find by phone number). */
+    val phone: String = "",
+    val bio: String = "",
+    val avatarUrl: String? = null,
+    val online: Boolean = false,
+    val username: String = "",
+)
 
 @Serializable
 data class ConversationDto(
@@ -59,15 +68,15 @@ sealed interface MessageBodyDto {
 @Serializable
 data class CallLogDto(val id: String, val conversationId: String, val direction: String, val video: Boolean, val at: Long, val durationSec: Int)
 
-@Serializable data class SignUpRequest(val name: String, val phone: String, val password: String)
+@Serializable data class SignUpRequest(val name: String, val phone: String, val password: String, val username: String? = null)
 @Serializable data class SignInRequest(val phone: String, val password: String)
 @Serializable data class RefreshRequest(val refreshToken: String)
 @Serializable data class AuthResponse(val accessToken: String, val refreshToken: String, val user: UserDto)
 @Serializable data class TokenPair(val accessToken: String, val refreshToken: String)
-@Serializable data class UpdateProfileRequest(val name: String? = null, val bio: String? = null)
+@Serializable data class UpdateProfileRequest(val name: String? = null, val bio: String? = null, val username: String? = null)
 @Serializable data class ChangePasswordRequest(val currentPassword: String, val newPassword: String)
-@Serializable data class AddContactRequest(val userId: String)
-@Serializable data class DirectRequest(val userId: String)
+@Serializable data class AddContactRequest(val userId: String, val phone: String? = null)
+@Serializable data class DirectRequest(val userId: String, val phone: String? = null)
 @Serializable data class GroupRequest(val title: String, val memberIds: List<String>)
 @Serializable data class SendMessageRequest(val clientId: String, val body: MessageBodyDto)
 @Serializable data class ReadRequest(val upToMessageId: String)

@@ -13,7 +13,7 @@ object ApiMappers {
     /** Stable avatar color per id, since the server does not store one. */
     fun hueOf(id: String): Float = (id.hashCode() and 0x7fffffff) % 360f
 
-    fun UserDto.toModel() = User(id = id, name = name, phone = phone, bio = bio, hue = hueOf(id), online = online, avatarUrl = avatarUrl)
+    fun UserDto.toModel() = User(id = id, name = name, phone = phone, bio = bio, hue = hueOf(id), online = online, avatarUrl = avatarUrl, username = username)
 
     fun MessageDto.toModel(baseUrl: String) = Message(
         id = id,

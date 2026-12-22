@@ -53,21 +53,25 @@ import vn.ltdd.nook.R
 import vn.ltdd.nook.data.AuthResult
 import vn.ltdd.nook.data.ChatRepository
 import vn.ltdd.nook.data.PhoneNumbers
+import vn.ltdd.nook.data.Usernames
 import vn.ltdd.nook.ui.components.ButtonTone
 import vn.ltdd.nook.ui.components.IconCircle
 import vn.ltdd.nook.ui.components.MeshBackground
 import vn.ltdd.nook.ui.components.NookButton
 import vn.ltdd.nook.ui.components.NookField
 import vn.ltdd.nook.ui.components.NookIcons
+import vn.ltdd.nook.ui.components.UsernameField
 import vn.ltdd.nook.ui.components.pressable
 import vn.ltdd.nook.ui.theme.Nook
 
 data class AuthState(
     val signUp: Boolean = false,
     val name: String = "",
+    val username: String = "",
     val phone: String = "",
     val password: String = "",
     @param:StringRes val nameError: Int? = null,
+    @param:StringRes val usernameError: Int? = null,
     @param:StringRes val phoneError: Int? = null,
     @param:StringRes val passwordError: Int? = null,
     @param:StringRes val formError: Int? = null,
@@ -79,6 +83,8 @@ class AuthViewModel(private val repository: ChatRepository, signUp: Boolean) : V
     val state: StateFlow<AuthState> = _state.asStateFlow()
 
     fun onName(v: String) = _state.update { it.copy(name = v, nameError = null, formError = null) }
+    fun onUsername(v: String) =
+        _state.update { it.copy(username = v.filterNot(Char::isWhitespace).take(Usernames.MAX_LENGTH + 1), usernameError = null, formError = null) }
     fun onPhone(v: String) = _state.update { it.copy(phone = v.filter { c -> c.isDigit() || c in "+ ." }.take(16), phoneError = null, formError = null) }
     fun onPassword(v: String) = _state.update { it.copy(password = v, passwordError = null, formError = null) }
     fun toggleMode() = _state.update { AuthState(signUp = !it.signUp, phone = it.phone) }
@@ -87,10 +93,12 @@ class AuthViewModel(private val repository: ChatRepository, signUp: Boolean) : V
     fun validate(): Boolean {
         val s = _state.value
         val nameError = if (s.signUp && s.name.isBlank()) R.string.error_name_empty else null
+        // Optional: left empty, the back end makes one from the name.
+        val usernameError = if (s.signUp && s.username.isNotEmpty() && Usernames.normalize(s.username) == null) R.string.error_username_invalid else null
         val phoneError = if (!PhoneNumbers.isValidVn(s.phone)) R.string.error_phone_invalid else null
         val passwordError = if (s.password.length < 6) R.string.error_password_short else null
-        _state.update { it.copy(nameError = nameError, phoneError = phoneError, passwordError = passwordError) }
-        return nameError == null && phoneError == null && passwordError == null
+        _state.update { it.copy(nameError = nameError, usernameError = usernameError, phoneError = phoneError, passwordError = passwordError) }
+        return nameError == null && usernameError == null && phoneError == null && passwordError == null
     }
 
     fun submit() {
@@ -98,9 +106,14 @@ class AuthViewModel(private val repository: ChatRepository, signUp: Boolean) : V
         val s = _state.value
         _state.update { it.copy(loading = true, formError = null) }
         viewModelScope.launch {
-            val result = if (s.signUp) repository.signUp(s.name, s.phone, s.password) else repository.signIn(s.phone, s.password)
+            val result = if (s.signUp) repository.signUp(s.name, s.phone, s.password, s.username) else repository.signIn(s.phone, s.password)
+            if (result == AuthResult.InvalidUsername || result == AuthResult.UsernameTaken) {
+                val error = if (result == AuthResult.UsernameTaken) R.string.error_username_taken else R.string.error_username_invalid
+                _state.update { it.copy(loading = false, usernameError = error) }
+                return@launch
+            }
             val error = when (result) {
-                is AuthResult.Success -> null
+                is AuthResult.Success, AuthResult.InvalidUsername, AuthResult.UsernameTaken -> null
                 AuthResult.InvalidPhone -> R.string.error_phone_invalid
                 AuthResult.WrongCredentials -> R.string.error_wrong_credentials
                 AuthResult.PhoneTaken -> R.string.error_phone_taken
@@ -186,6 +199,14 @@ private fun AuthForm(state: AuthState, viewModel: AuthViewModel) {
                 placeholder = stringResource(R.string.hint_name),
                 error = state.nameError?.let { stringResource(it) },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+            )
+        }
+        AnimatedVisibility(state.signUp) {
+            UsernameField(
+                value = state.username,
+                onValueChange = viewModel::onUsername,
+                label = stringResource(R.string.label_username_optional),
+                error = state.usernameError?.let { stringResource(it) },
             )
         }
         NookField(

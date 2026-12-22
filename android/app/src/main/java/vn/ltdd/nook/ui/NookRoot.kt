@@ -99,7 +99,11 @@ fun NookRoot(repository: ChatRepository) {
                 Screen.EditProfile -> {
                     val vm: EditProfileViewModel = viewModel(key = "editProfile") { EditProfileViewModel(repository) }
                     val me by repository.currentUser.collectAsStateWithLifecycle()
-                    EditProfileScreen(vm, me, onDone = { vm.reset(); app.back() })
+                    EditProfileScreen(vm, me, onDone = {
+                        vm.reset()
+                        // Saving takes a moment; the user may have left already.
+                        if (app.stack.value.last() == Screen.EditProfile) app.back()
+                    })
                 }
             }
         }

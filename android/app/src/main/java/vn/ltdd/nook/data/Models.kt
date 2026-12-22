@@ -7,13 +7,15 @@ import kotlinx.serialization.Serializable
 data class User(
     val id: String,
     val name: String,
-    /** Phone number in E.164 format, e.g. +84901234567. */
+    /** Phone number in E.164 format, e.g. +84901234567. Empty for people found by username, whose number stays private. */
     val phone: String,
     val bio: String = "",
     /** Hue (0..360) used to generate avatar colors when there is no profile photo. */
     val hue: Float,
     val online: Boolean = false,
     val avatarUrl: String? = null,
+    /** Unique handle without the "@", see [Usernames]. */
+    val username: String = "",
 ) {
     val initials: String
         get() = name.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }

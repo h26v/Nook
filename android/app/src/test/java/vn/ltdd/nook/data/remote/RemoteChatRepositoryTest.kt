@@ -381,6 +381,63 @@ class RemoteChatRepositoryTest {
     }
 
     @Test
+    fun `finding by username keeps the number hidden, by phone passes it on when adding`() = runBlocking {
+        routes["GET /users/lookup"] = { req ->
+            when {
+                req.url.queryParameter("username") == "tram" -> json(UserDto.serializer(), tram.copy(phone = "", username = "tram"))
+                req.url.queryParameter("phone") == "+84888999000" -> json(UserDto.serializer(), tram.copy(username = "tram"))
+                else -> json("""{"error":"not_found"}""", 404)
+            }
+        }
+        routes["POST /contacts"] = { noContent() }
+        val repo = repo()
+        repo.signIn("0901234567", "123456")
+
+        assertNull(repo.findByUsername("nobody"))
+        val found = repo.findByUsername("tram")!!
+        assertEquals("tram" to "", found.username to found.phone)
+        repo.addContact("u8")
+        eventually { requests.any { it.method == "POST" && it.url.encodedPath == "/contacts" } }
+        assertFalse(requests.first { it.method == "POST" && it.url.encodedPath == "/contacts" }.body!!.utf8().contains("phone"))
+        assertEquals(setOf("u8"), repo.contactIds.value)
+
+        routes["POST /conversations/direct"] = { json(ConversationDto.serializer(), ConversationDto("c9", false, memberIds = listOf("me", "u8"))) }
+        repo.findByPhone("+84888999000")
+        repo.findByUsername("tram")
+        assertEquals("A number we typed stays known", "+84888999000", repo.users.value["u8"]?.phone)
+        repo.openDirect("u8")
+        assertTrue(requests.first { it.url.encodedPath == "/conversations/direct" }.body!!.utf8().contains("+84888999000"))
+    }
+
+    @Test
+    fun `a contact the server did not save is taken back`() = runBlocking {
+        routes["POST /contacts"] = { json("""{"error":"boom"}""", 500) }
+        val repo = repo()
+        repo.signIn("0901234567", "123456")
+        repo.addContact("u8")
+        eventually { requests.any { it.method == "POST" && it.url.encodedPath == "/contacts" } }
+        eventually { repo.contactIds.value.isEmpty() }
+    }
+
+    @Test
+    fun `username changes and sign-up errors come from the server`() = runBlocking {
+        routes["POST /auth/signup"] = { json("""{"error":"username_taken"}""", 409) }
+        val repo = repo()
+        assertEquals(AuthResult.UsernameTaken, repo.signUp("A", "0901234567", "123456", "@Tram"))
+        assertTrue(requests.last().body!!.utf8().contains("\"username\":\"tram\""))
+        assertEquals(AuthResult.InvalidUsername, repo.signUp("A", "0901234567", "123456", "x"))
+
+        repo.signIn("0901234567", "123456")
+        routes["PATCH /me"] = { json("""{"error":"username_taken"}""", 409) }
+        assertEquals("username_taken", repo.changeUsername("tram"))
+        routes["PATCH /me"] = { json(UserDto.serializer(), me.copy(username = "duong")) }
+        assertNull(repo.changeUsername("duong"))
+        assertEquals("duong", repo.currentUser.value?.username)
+        // Only the username is sent, so the name and bio stay as they are.
+        assertEquals("""{"username":"duong"}""", requests.last { it.method == "PATCH" }.body!!.utf8())
+    }
+
+    @Test
     fun `pushed events update typing, presence, status and calls`() = runBlocking {
         val last = MessageDto("5", "x", "c1", "me", 1, "sent", MessageBodyDto.Text("hi"))
         routes["GET /conversations"] = { json(ApiJson.encodeToString(listOf(ConversationDto("c1", false, memberIds = listOf("me", "u8"), lastMessage = last)))) }

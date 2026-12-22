@@ -49,6 +49,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
@@ -65,6 +66,7 @@ import vn.ltdd.nook.R
 import vn.ltdd.nook.data.ChatRepository
 import vn.ltdd.nook.data.PhoneNumbers
 import vn.ltdd.nook.data.User
+import vn.ltdd.nook.data.Usernames
 import vn.ltdd.nook.ui.components.Avatar
 import vn.ltdd.nook.ui.components.AvatarStack
 import vn.ltdd.nook.ui.components.ButtonTone
@@ -72,14 +74,16 @@ import vn.ltdd.nook.ui.components.IconCircle
 import vn.ltdd.nook.ui.components.NookButton
 import vn.ltdd.nook.ui.components.NookField
 import vn.ltdd.nook.ui.components.NookIcons
+import vn.ltdd.nook.ui.components.UsernameField
 import vn.ltdd.nook.ui.components.pressable
 import vn.ltdd.nook.ui.components.scrollReveal
 import vn.ltdd.nook.ui.theme.Nook
 
-/** Result of a phone number lookup. */
+/** Result of looking someone up by username or phone number. */
 sealed interface LookupResult {
     data object Idle : LookupResult
-    data object Invalid : LookupResult
+    data object InvalidPhone : LookupResult
+    data object InvalidUsername : LookupResult
     data object NotFound : LookupResult
     data object Searching : LookupResult
     /** The server could not be reached. */
@@ -89,7 +93,8 @@ sealed interface LookupResult {
 
 data class PeopleState(
     val contacts: List<User> = emptyList(),
-    val phone: String = "",
+    /** What was typed to find someone: a username or a phone number. */
+    val query: String = "",
     val lookup: LookupResult = LookupResult.Idle,
     val groupName: String = "",
     val selected: Set<String> = emptySet(),
@@ -97,7 +102,7 @@ data class PeopleState(
     val canCreateGroup: Boolean get() = groupName.isNotBlank() && selected.size >= 2
 }
 
-/** Shared by the "new chat" (phone lookup) and "new group" screens. */
+/** Shared by the "new chat" (friend lookup) and "new group" screens. */
 class PeopleViewModel(private val repository: ChatRepository) : ViewModel() {
     private val form = MutableStateFlow(PeopleState())
 
@@ -106,22 +111,26 @@ class PeopleViewModel(private val repository: ChatRepository) : ViewModel() {
         f.copy(contacts = ids.mapNotNull { users[it] }.sortedWith(compareBy(SearchText.vietnameseOrder) { it.shortName }), lookup = lookup)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PeopleState())
 
-    fun onPhone(v: String) = form.update { it.copy(phone = v.filter { c -> c.isDigit() || c in "+ ." }.take(16), lookup = LookupResult.Idle) }
+    fun onQuery(v: String) = form.update { it.copy(query = v.take(24), lookup = LookupResult.Idle) }
 
+    /** Usernames start with a letter, so anything that starts like a number is a phone number. */
     fun lookup() {
-        val e164 = PhoneNumbers.normalizeVn(form.value.phone)
-        if (e164 == null) {
-            form.update { it.copy(lookup = LookupResult.Invalid) }
+        val query = form.value.query.trim()
+        val byPhone = query.firstOrNull()?.let { it.isDigit() || it in "+(" } == true
+        val normalized = if (byPhone) PhoneNumbers.normalizeVn(query) else Usernames.normalize(query)
+        if (normalized == null) {
+            form.update { it.copy(lookup = if (byPhone) LookupResult.InvalidPhone else LookupResult.InvalidUsername) }
             return
         }
         form.update { it.copy(lookup = LookupResult.Searching) }
         viewModelScope.launch {
             val result = try {
-                repository.findByPhone(e164)?.let { LookupResult.Found(it, it.id in repository.contactIds.value) } ?: LookupResult.NotFound
+                (if (byPhone) repository.findByPhone(normalized) else repository.findByUsername(normalized))?.let { LookupResult.Found(it, it.id in repository.contactIds.value) } ?: LookupResult.NotFound
             } catch (_: java.io.IOException) {
                 LookupResult.Failed
             }
-            form.update { it.copy(lookup = result) }
+            // Typing something else meanwhile makes this answer stale.
+            form.update { if (it.query.trim() == query) it.copy(lookup = result) else it }
         }
     }
 
@@ -166,6 +175,11 @@ private fun TopBar(title: String, onBack: () -> Unit) {
 fun NewChatScreen(viewModel: PeopleViewModel, onBack: () -> Unit, onOpenChat: (String) -> Unit, onNewGroup: () -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
+    val error = when (state.lookup) {
+        LookupResult.InvalidPhone -> R.string.error_phone_invalid
+        LookupResult.InvalidUsername -> R.string.error_username_invalid
+        else -> null
+    }
     Column(Modifier.fillMaxSize().background(Nook.Ink).imePadding()) {
         TopBar(stringResource(R.string.new_chat_title), onBack)
         LazyColumn(
@@ -177,19 +191,30 @@ fun NewChatScreen(viewModel: PeopleViewModel, onBack: () -> Unit, onOpenChat: (S
                 Column(Modifier.padding(horizontal = 22.dp).padding(top = 12.dp)) {
                     Row(verticalAlignment = Alignment.Bottom) {
                         NookField(
-                            value = state.phone,
-                            onValueChange = viewModel::onPhone,
-                            label = stringResource(R.string.add_by_phone),
-                            placeholder = stringResource(R.string.hint_phone),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone, imeAction = ImeAction.Search),
+                            value = state.query,
+                            onValueChange = viewModel::onQuery,
+                            label = stringResource(R.string.find_friend),
+                            placeholder = stringResource(R.string.hint_find_friend),
+                            keyboardOptions = KeyboardOptions(
+                                capitalization = KeyboardCapitalization.None,
+                                autoCorrectEnabled = false,
+                                keyboardType = KeyboardType.Ascii,
+                                imeAction = ImeAction.Search,
+                            ),
                             keyboardActions = KeyboardActions(onSearch = { viewModel.lookup() }),
-                            error = if (state.lookup == LookupResult.Invalid) stringResource(R.string.error_phone_invalid) else null,
                             modifier = Modifier.weight(1f),
                         )
                         Spacer(Modifier.width(10.dp))
-                        Box(Modifier.padding(bottom = if (state.lookup == LookupResult.Invalid) 22.dp else 0.dp)) {
-                            NookButton(stringResource(R.string.find), viewModel::lookup, tone = ButtonTone.Light)
-                        }
+                        NookButton(stringResource(R.string.find), viewModel::lookup, tone = ButtonTone.Light)
+                    }
+                    // Below the row, so a message that wraps does not move the button.
+                    AnimatedVisibility(error != null) {
+                        Text(
+                            error?.let { stringResource(it) }.orEmpty(),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Nook.Danger,
+                            modifier = Modifier.padding(top = 6.dp, start = 4.dp),
+                        )
                     }
                     AnimatedContent(
                         state.lookup,
@@ -261,7 +286,7 @@ private fun FoundCard(result: LookupResult.Found, onMessage: () -> Unit, onAdd: 
         Column(Modifier.weight(1f)) {
             Text(result.user.name, style = MaterialTheme.typography.titleMedium, color = Nook.Bone)
             Text(
-                if (result.isContact) stringResource(R.string.in_contacts) else PhoneNumbers.formatVn(result.user.phone),
+                Usernames.display(result.user.username) + if (result.isContact) " · " + stringResource(R.string.in_contacts) else "",
                 style = MaterialTheme.typography.bodySmall,
                 color = if (result.isContact) Nook.Sea else Nook.Mist,
             )
@@ -357,6 +382,11 @@ private fun CheckCircle(checked: Boolean) {
 class EditProfileViewModel(private val repository: ChatRepository) : ViewModel() {
     val name = MutableStateFlow("")
     val bio = MutableStateFlow("")
+    val username = MutableStateFlow("")
+
+    /** Why the username was not accepted, as a string resource. */
+    val usernameError = MutableStateFlow<Int?>(null)
+    val saving = MutableStateFlow(false)
 
     init {
         reset()
@@ -367,20 +397,53 @@ class EditProfileViewModel(private val repository: ChatRepository) : ViewModel()
         val me = repository.currentUser.value
         name.value = me?.name.orEmpty()
         bio.value = me?.bio.orEmpty()
+        username.value = me?.username.orEmpty()
+        usernameError.value = null
     }
 
-    fun save() = repository.updateProfile(name.value, bio.value)
+    fun onUsername(v: String) {
+        username.value = v.filterNot(Char::isWhitespace).take(Usernames.MAX_LENGTH + 1)
+        usernameError.value = null
+    }
+
+    /** Saves, then calls [onSaved]. A username the server refuses keeps the form open with the reason. */
+    fun save(onSaved: () -> Unit) {
+        if (saving.value) return
+        val handle = Usernames.normalize(username.value)
+        if (handle == null) {
+            usernameError.value = R.string.error_username_invalid
+            return
+        }
+        saving.value = true
+        viewModelScope.launch {
+            val error = if (handle == repository.currentUser.value?.username) null else repository.changeUsername(handle)
+            saving.value = false
+            usernameError.value = when (error) {
+                null -> null
+                "username_taken" -> R.string.error_username_taken
+                "invalid_username" -> R.string.error_username_invalid
+                else -> R.string.error_network
+            }
+            if (error == null) {
+                repository.updateProfile(name.value, bio.value)
+                onSaved()
+            }
+        }
+    }
 }
 
 @Composable
 fun EditProfileScreen(viewModel: EditProfileViewModel, me: User?, onDone: () -> Unit) {
     val name by viewModel.name.collectAsStateWithLifecycle()
     val bio by viewModel.bio.collectAsStateWithLifecycle()
+    val username by viewModel.username.collectAsStateWithLifecycle()
+    val usernameError by viewModel.usernameError.collectAsStateWithLifecycle()
+    val saving by viewModel.saving.collectAsStateWithLifecycle()
     Column(Modifier.fillMaxSize().background(Nook.Ink).safeDrawingPadding().imePadding()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             IconCircle(NookIcons.Close, stringResource(R.string.cancel), onDone)
             Spacer(Modifier.weight(1f))
-            NookButton(stringResource(R.string.save), { viewModel.save(); onDone() }, tone = ButtonTone.Light, height = 44.dp, enabled = name.isNotBlank())
+            NookButton(stringResource(R.string.save), { viewModel.save(onDone) }, tone = ButtonTone.Light, height = 44.dp, enabled = name.isNotBlank() && !saving)
         }
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp),
@@ -395,6 +458,13 @@ fun EditProfileScreen(viewModel: EditProfileViewModel, me: User?, onDone: () -> 
                 onValueChange = { viewModel.name.value = it.take(40) },
                 label = stringResource(R.string.label_display_name),
                 placeholder = stringResource(R.string.hint_name),
+                modifier = Modifier.widthIn(max = 520.dp),
+            )
+            UsernameField(
+                value = username,
+                onValueChange = viewModel::onUsername,
+                label = stringResource(R.string.label_username),
+                error = usernameError?.let { stringResource(it) },
                 modifier = Modifier.widthIn(max = 520.dp),
             )
             NookField(

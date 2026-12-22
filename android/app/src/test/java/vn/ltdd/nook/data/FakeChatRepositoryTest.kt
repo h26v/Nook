@@ -79,6 +79,30 @@ class FakeChatRepositoryTest {
     }
 
     @Test
+    fun `finds users by username without revealing their number`() = runRepo { repo ->
+        repo.signIn("0901234567", "123456")
+        assertEquals("u8", repo.findByUsername("hongoctram")?.id)
+        assertEquals("", repo.findByUsername("hongoctram")?.phone)
+        assertNull(repo.findByUsername("hoangduong"))
+        assertNull(repo.findByUsername("nobody"))
+        // Whoever types the number knows it already.
+        repo.findByPhone("+84888999000")
+        assertEquals("+84888999000", repo.users.value["u8"]?.phone)
+    }
+
+    @Test
+    fun `usernames are unique and can be changed`() = runRepo { repo ->
+        assertEquals(AuthResult.UsernameTaken, repo.signUp("Lan", "0911222333", "abcdef", "lequochuy"))
+        assertEquals(AuthResult.InvalidUsername, repo.signUp("Lan", "0911222333", "abcdef", "a b"))
+        assertTrue(repo.signUp("Lan", "0911222333", "abcdef", "@Lan_01") is AuthResult.Success)
+        assertEquals("lan_01", repo.currentUser.value?.username)
+        assertEquals("username_taken", repo.changeUsername("lequochuy"))
+        assertEquals("invalid_username", repo.changeUsername("x"))
+        assertNull(repo.changeUsername("lan_02"))
+        assertEquals("lan_02", repo.users.value["me"]?.username)
+    }
+
+    @Test
     fun `opening a direct chat reuses the existing one or creates a new one`() = runRepo { repo ->
         assertEquals("c1", repo.openDirect("u1"))
         val created = repo.openDirect("u8")
