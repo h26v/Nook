@@ -217,14 +217,13 @@ class BackgroundNotifier(
             Intent(app, CallActionReceiver::class.java).setAction(CallActionReceiver.ACTION_DECLINE).putExtra(CallActionReceiver.EXTRA_CALL_ID, callId),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        // The call style shows the person's name large, so for a group that is the group, and the text says who calls.
-        val name = group.ifEmpty { caller }
-        val text = app.getString(if (video) R.string.call_incoming_video else R.string.call_incoming_voice)
+        // Older Android versions replace the text of a call notification, so the title has to say it all.
+        val name = if (group.isEmpty()) caller else "$caller · $group"
         val person = Person.Builder().setName(name).setImportant(true).build()
         val notification = NotificationCompat.Builder(app, CHANNEL_CALLS)
             .setSmallIcon(R.drawable.ic_notification)
             .setContentTitle(name)
-            .setContentText(if (group.isEmpty()) text else app.getString(R.string.call_group_from, caller))
+            .setContentText(app.getString(if (video) R.string.call_incoming_video else R.string.call_incoming_voice))
             .setStyle(NotificationCompat.CallStyle.forIncomingCall(person, decline, open).setIsVideo(video))
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setPriority(NotificationCompat.PRIORITY_MAX)
