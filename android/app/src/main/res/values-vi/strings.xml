@@ -123,6 +123,7 @@
     <string name="call_mute">Tắt mic</string>
     <string name="call_speaker">Loa ngoài</string>
     <string name="call_camera">Camera</string>
+    <string name="switch_camera">Đổi camera</string>
     <string name="call_end">Kết thúc</string>
 
     <!-- Profile -->

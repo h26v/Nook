@@ -35,6 +35,9 @@ data class CallUiState(
     val speaker: Boolean = false,
     val cameraOn: Boolean = true,
     val remoteVideo: Boolean = false,
+    /** Our camera is open; without one the self view shows the avatar. */
+    val localVideo: Boolean = false,
+    val canSwitchCamera: Boolean = false,
     /** The screen should ask for microphone (and camera) permission, then call [CallViewModel.onPermissions]. */
     val needsPermissions: Boolean = false,
 ) {
@@ -60,7 +63,6 @@ class CallViewModel(
     private val callId: String = incomingCallId ?: UUID.randomUUID().toString()
     private val engine: CallEngine? = calls?.createEngine(this)
     val videoSurfaces get() = engine?.video
-    val hasLocalVideo: Boolean get() = engine?.hasLocalVideo ?: true
 
     private val _state = MutableStateFlow(
         CallUiState(
@@ -134,6 +136,7 @@ class CallViewModel(
                 e.startOutgoing(callId, conversationId, video, iceServers)
                 startTimeout(RING_TIMEOUT_MS)
             }
+            _state.update { it.copy(localVideo = e.hasLocalVideo, canSwitchCamera = e.canSwitchCamera) }
         }
     }
 
@@ -198,6 +201,10 @@ class CallViewModel(
     fun toggleCamera() {
         _state.update { it.copy(cameraOn = !it.cameraOn) }
         engine?.setCameraEnabled(_state.value.cameraOn)
+    }
+
+    fun switchCamera() {
+        if (_state.value.cameraOn) engine?.switchCamera()
     }
 
     // CallEngineListener (main thread)

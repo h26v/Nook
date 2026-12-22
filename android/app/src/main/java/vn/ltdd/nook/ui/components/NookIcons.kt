@@ -103,6 +103,7 @@ object NookIcons {
         "M7 10h0.01", "M10.3 10h0.01", "M13.7 10h0.01", "M17 10h0.01", "M8 14.3h8",
     )
     val Backspace = icon("Backspace", "M9 5h11a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H9l-6-7z", "M12 9.5l5 5", "M17 9.5l-5 5")
+    val SwitchCamera = icon("SwitchCamera", "M4 11.5a8 8 0 0 1 13.7-5.1L20 8.5", "M20 4v4.5h-4.5", "M20 12.5a8 8 0 0 1-13.7 5.1L4 15.5", "M4 20v-4.5h4.5")
     val Camera = icon(
         "Camera",
         "M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z",

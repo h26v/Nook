@@ -65,6 +65,7 @@ import vn.ltdd.nook.ui.Format
 import vn.ltdd.nook.ui.components.Avatar
 import vn.ltdd.nook.ui.components.AvatarStack
 import vn.ltdd.nook.ui.components.GradientArt
+import vn.ltdd.nook.ui.components.IconCircle
 import vn.ltdd.nook.ui.components.MeshBackground
 import vn.ltdd.nook.ui.components.NookIcons
 import vn.ltdd.nook.ui.components.hueColor
@@ -191,7 +192,17 @@ fun CallScreen(viewModel: CallViewModel, repository: ChatRepository, onEnd: () -
                 ) {
                     GradientArt(me?.hue ?: 20f, Modifier.fillMaxSize())
                     Avatar(me, 40.dp, Modifier.align(Alignment.Center), showPresence = false)
-                    if (surfaces != null && viewModel.hasLocalVideo) VideoView(surfaces, local = true, Modifier.fillMaxSize())
+                    if (surfaces != null && ui.localVideo) VideoView(surfaces, local = true, Modifier.fillMaxSize())
+                    if (ui.canSwitchCamera) {
+                        IconCircle(
+                            NookIcons.SwitchCamera,
+                            stringResource(R.string.switch_camera),
+                            viewModel::switchCamera,
+                            size = 40.dp,
+                            background = Color.Black.copy(alpha = 0.45f),
+                            modifier = Modifier.align(Alignment.BottomEnd).padding(6.dp),
+                        )
+                    }
                 }
             }
         }

@@ -76,7 +76,9 @@ private class FakeEngine(val listener: CallEngineListener) : CallEngine {
         override fun createView(context: Context, local: Boolean): View = throw UnsupportedOperationException()
         override fun releaseView(view: View) = Unit
     }
-    override val hasLocalVideo: Boolean = false
+    override val hasLocalVideo: Boolean = true
+    override fun switchCamera() { calls += "switch" }
+    override val canSwitchCamera: Boolean = true
     override fun release() { calls += "release" }
 }
 
@@ -131,6 +133,22 @@ class CallAndMediaViewModelTest {
         assertNull(manager.activeCallId)
         // The other side ended it, so we do not send another end.
         assertEquals(1, repo.sent.size)
+    }
+
+    @Test
+    fun `the camera can be switched while it is on`() = runTest(dispatcher) {
+        val repo = SignalingRepo(backgroundScope)
+        var engine: FakeEngine? = null
+        val manager = CallManager(repo, backgroundScope) { l -> FakeEngine(l).also { engine = it } }
+        val vm = CallViewModel(repo, "c1", video = true, calls = manager)
+        assertFalse("The camera opens with the call", vm.state.value.canSwitchCamera)
+        vm.onPermissions(true)
+        assertTrue(vm.state.value.canSwitchCamera)
+        vm.switchCamera()
+        assertEquals(1, engine!!.calls.count { it == "switch" })
+        vm.toggleCamera()
+        vm.switchCamera()
+        assertEquals("Nothing to switch while the camera is off", 1, engine!!.calls.count { it == "switch" })
     }
 
     @Test

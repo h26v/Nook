@@ -129,6 +129,7 @@
     <string name="call_mute">Mute</string>
     <string name="call_speaker">Speaker</string>
     <string name="call_camera">Camera</string>
+    <string name="switch_camera">Switch camera</string>
     <string name="call_end">End</string>
 
     <!-- Profile -->

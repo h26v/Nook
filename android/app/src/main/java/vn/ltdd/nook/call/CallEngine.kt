@@ -32,6 +32,12 @@ interface CallEngine {
     fun setSpeaker(on: Boolean)
     fun setCameraEnabled(enabled: Boolean)
 
+    /** Changes between the front and the back camera. The call keeps going; only the picture changes. */
+    fun switchCamera()
+
+    /** True when this device has both cameras and one of them is open. */
+    val canSwitchCamera: Boolean
+
     /** Renders video into views; null for engines without video (or no camera). */
     val video: VideoSurfaces?
 

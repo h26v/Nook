@@ -75,6 +75,10 @@ class WebRtcCallEngine(context: Context, private val listener: CallEngineListene
     private var remoteVideo: VideoTrack? = null
     private var capturer: CameraVideoCapturer? = null
     private var textureHelper: SurfaceTextureHelper? = null
+    private val cameras = Camera2Enumerator(app)
+    /** The self view is mirrored for the front camera only. */
+    private var frontCamera = true
+    private var switchingCamera = false
     private var remoteDescriptionSet = false
     private val pendingIce = mutableListOf<IceCandidate>()
     private val renderers = mutableMapOf<SurfaceViewRenderer, Boolean>()
@@ -159,9 +163,9 @@ class WebRtcCallEngine(context: Context, private val listener: CallEngineListene
 
     /** Opens the front camera if there is one. Emulators without a camera simply send no video. */
     private fun startCamera(): VideoTrack? = runCatching {
-        val enumerator = Camera2Enumerator(app)
-        val name = enumerator.deviceNames.firstOrNull { enumerator.isFrontFacing(it) } ?: enumerator.deviceNames.firstOrNull() ?: return null
-        val cap = enumerator.createCapturer(name, null) ?: return null
+        val name = camera(front = true) ?: cameras.deviceNames.firstOrNull() ?: return null
+        val cap = cameras.createCapturer(name, null) ?: return null
+        frontCamera = cameras.isFrontFacing(name)
         val helper = SurfaceTextureHelper.create("nook-camera", WebRtc.egl.eglBaseContext)
         val source = factory.createVideoSource(false)
         cap.initialize(helper, app, source.capturerObserver)
@@ -174,6 +178,31 @@ class WebRtcCallEngine(context: Context, private val listener: CallEngineListene
             renderers.filterValues { it }.keys.forEach { track.addSink(it) }
         }
     }.getOrNull()
+
+    /** The main camera on that side; phones list extra lenses (wide, macro) after it. */
+    private fun camera(front: Boolean): String? = cameras.deviceNames.firstOrNull { if (front) cameras.isFrontFacing(it) else cameras.isBackFacing(it) }
+
+    override val canSwitchCamera: Boolean
+        get() = capturer != null && runCatching { camera(front = true) != null && camera(front = false) != null }.getOrDefault(false)
+
+    override fun switchCamera() {
+        val cap = capturer ?: return
+        val target = camera(front = !frontCamera) ?: return
+        if (switchingCamera) return
+        switchingCamera = true
+        cap.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
+            override fun onCameraSwitchDone(isFrontCamera: Boolean) = post {
+                switchingCamera = false
+                frontCamera = isFrontCamera
+                renderers.filterValues { it }.keys.forEach { it.setMirror(isFrontCamera) }
+            }
+
+            override fun onCameraSwitchError(error: String?) = post {
+                Log.w(TAG, "switching the camera failed: $error")
+                switchingCamera = false
+            }
+        }, target)
+    }
 
     override fun setMuted(muted: Boolean) {
         audioTrack?.setEnabled(!muted)
@@ -196,7 +225,7 @@ class WebRtcCallEngine(context: Context, private val listener: CallEngineListene
         override fun createView(context: Context, local: Boolean): View {
             val view = SurfaceViewRenderer(context)
             view.init(WebRtc.egl.eglBaseContext, null)
-            view.setMirror(local)
+            view.setMirror(local && frontCamera)
             view.setEnableHardwareScaler(true)
             if (local) view.setZOrderMediaOverlay(true)
             renderers[view] = local
