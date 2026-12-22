@@ -2,6 +2,7 @@ package vn.ltdd.nook.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -12,12 +13,16 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import kotlinx.coroutines.delay
 import vn.ltdd.nook.data.ChatRepository
 import vn.ltdd.nook.ui.screens.AuthScreen
 import vn.ltdd.nook.ui.screens.CallScreen
@@ -57,6 +62,8 @@ fun NookRoot(repository: ChatRepository) {
         AnimatedContent(
             targetState = top,
             transitionSpec = {
+                // The start screen is blank, so there is nothing to slide away from.
+                if (initialState == Screen.Starting) return@AnimatedContent fadeIn(tween(240)) togetherWith ExitTransition.None
                 val forward = initialState.depth() <= targetState.depth()
                 val dir = if (forward) 1 else -1
                 (slideInHorizontally(tween(520, easing = Nook.EaseOutExpo)) { it / 4 * dir } + fadeIn(tween(380)) + scaleIn(tween(520), initialScale = 0.98f)) togetherWith
@@ -65,6 +72,7 @@ fun NookRoot(repository: ChatRepository) {
             label = "screens",
         ) { screen ->
             when (screen) {
+                Screen.Starting -> StartingScreen()
                 Screen.Welcome -> WelcomeScreen(
                     onCreateAccount = { app.navigate(Screen.Auth(signUp = true)) },
                     onSignIn = { app.navigate(Screen.Auth(signUp = false)) },
@@ -98,8 +106,20 @@ fun NookRoot(repository: ChatRepository) {
     }
 }
 
+/** Blank, with a spinner only when reading the session takes long (first start after an update, slow network). */
+@Composable
+private fun StartingScreen() {
+    val slow by produceState(false) {
+        delay(1_500)
+        value = true
+    }
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+        if (slow) CircularProgressIndicator(color = Nook.Ember)
+    }
+}
+
 private fun Screen.depth(): Int = when (this) {
-    Screen.Welcome -> 0
+    Screen.Starting, Screen.Welcome -> 0
     is Screen.Auth -> 1
     Screen.Home -> 2
     Screen.NewChat, Screen.EditProfile -> 3

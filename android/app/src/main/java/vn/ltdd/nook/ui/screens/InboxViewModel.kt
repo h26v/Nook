@@ -23,6 +23,8 @@ data class InboxState(
     val matchedConversations: List<Conversation> = emptyList(),
     val matchedPeople: List<User> = emptyList(),
     val onlineContacts: List<User> = emptyList(),
+    /** The chats have not loaded yet, so an empty list says nothing. */
+    val loading: Boolean = false,
 ) {
     val searching: Boolean get() = query.isNotBlank()
 }
@@ -74,7 +76,8 @@ class InboxViewModel(private val repository: ChatRepository) : ViewModel() {
             matchedPeople = matchedPeople,
             onlineContacts = contacts.mapNotNull { users[it] }.filter { it.online },
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), InboxState())
+    }.combine(repository.synced) { state, synced -> state.copy(loading = !synced) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), InboxState())
 
     fun onQuery(value: String) {
         query.value = value

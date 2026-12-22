@@ -11,6 +11,8 @@ import vn.ltdd.nook.data.ChatRepository
 import vn.ltdd.nook.data.FakeChatRepository
 import vn.ltdd.nook.data.remote.DataStoreTokenStore
 import vn.ltdd.nook.data.remote.RemoteChatRepository
+import vn.ltdd.nook.data.remote.fakeSessionDataStore
+import vn.ltdd.nook.data.remote.sessionDataStore
 import vn.ltdd.nook.media.AndroidAttachmentSource
 import vn.ltdd.nook.media.VoicePlayer
 import vn.ltdd.nook.notify.BackgroundNotifier
@@ -37,9 +39,9 @@ class NookApplication : Application() {
 
     val repository: ChatRepository by lazy {
         if (BuildConfig.USE_FAKE_BACKEND) {
-            FakeChatRepository(appScope)
+            FakeChatRepository(appScope, profiles = DataStoreTokenStore(fakeSessionDataStore))
         } else {
-            RemoteChatRepository(BuildConfig.SERVER_URL, DataStoreTokenStore(this), appScope, http)
+            RemoteChatRepository(BuildConfig.SERVER_URL, DataStoreTokenStore(sessionDataStore), appScope, http)
         }
     }
 

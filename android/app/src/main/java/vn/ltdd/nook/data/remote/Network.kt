@@ -106,12 +106,12 @@ class RealtimeSocket(
     private val onOpen: () -> Unit,
     private val onFrame: (Frame) -> Unit,
 ) {
+    /** The current connection, also while it is still opening; events from older ones are ignored. */
     @Volatile private var socket: WebSocket? = null
+    private val lock = Any()
     @Volatile private var wanted = false
     private var retryJob: Job? = null
     private var attempt = 0
-
-    val connected: Boolean get() = socket != null
 
     fun start() {
         wanted = true
@@ -121,11 +121,12 @@ class RealtimeSocket(
     fun stop() {
         wanted = false
         retryJob?.cancel()
+        attempt = 0
         socket?.close(1000, "bye")
         socket = null
     }
 
-    /** @return false if the socket is not connected (the frame is dropped). */
+    /** Sends now, or as soon as a connection that is being opened is up. @return false if the frame was dropped. */
     fun send(frame: Frame): Boolean = socket?.send(ApiJson.encodeToString(Frame.serializer(), frame)) == true
 
     private fun connect() {
@@ -133,25 +134,33 @@ class RealtimeSocket(
         val http = baseUrl.trimEnd('/') + "/ws"
         val url = http.toHttpUrl().newBuilder().addQueryParameter("token", token).build()
         val request = Request.Builder().url(url).build()
-        client.newWebSocket(request, object : WebSocketListener() {
+        // Locked so that the callbacks of a very fast connection still see it as the current one.
+        synchronized(lock) { socket = client.newWebSocket(request, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
-                socket = webSocket
+                if (synchronized(lock) { webSocket !== socket }) return
                 attempt = 0
                 onOpen()
             }
 
             override fun onMessage(webSocket: WebSocket, text: String) {
-                runCatching { ApiJson.decodeFromString(Frame.serializer(), text) }.onSuccess(onFrame)
+                if (webSocket === socket) runCatching { ApiJson.decodeFromString(Frame.serializer(), text) }.onSuccess(onFrame)
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(1000, null)
             }
 
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = dropped(webSocket)
 
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = dropped(webSocket)
-        })
+        }) }
     }
 
     private fun dropped(webSocket: WebSocket) {
-        if (socket === webSocket || socket == null) socket = null
+        synchronized(lock) {
+            if (socket !== webSocket) return
+            socket = null
+        }
         if (!wanted) return
         retryJob?.cancel()
         retryJob = scope.launch {

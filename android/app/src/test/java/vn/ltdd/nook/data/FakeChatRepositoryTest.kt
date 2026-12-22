@@ -23,6 +23,26 @@ class FakeChatRepositoryTest {
     }
 
     @Test
+    fun `stays signed in across restarts until signing out`() = runTest {
+        val profiles = vn.ltdd.nook.data.remote.MemoryTokenStore()
+        fun start() = FakeChatRepository(backgroundScope, simulateReplies = false, profiles = profiles).also { testScheduler.runCurrent() }
+
+        val first = start()
+        assertTrue(first.sessionReady.value)
+        assertNull(first.currentUser.value)
+        first.signIn("0901234567", "123456")
+        first.updateProfile("Lan", "")
+        testScheduler.runCurrent()
+
+        val second = start()
+        assertEquals("Lan", second.currentUser.value?.name)
+        assertEquals("Lan", second.users.value["me"]?.name)
+        second.signOut()
+        testScheduler.runCurrent()
+        assertNull(start().currentUser.value)
+    }
+
+    @Test
     fun `rejects a wrong password or an invalid phone`() = runRepo { repo ->
         assertEquals(AuthResult.WrongCredentials, repo.signIn("0901234567", "sai-mat-khau"))
         assertEquals(AuthResult.InvalidPhone, repo.signIn("12345", "123456"))

@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import vn.ltdd.nook.call.CallManager
@@ -12,6 +13,8 @@ import vn.ltdd.nook.data.ChatRepository
 
 /** Top-level screens. The open conversation is not one of them; see [AppViewModel.openChatId]. */
 sealed interface Screen {
+    /** Shown while the saved session is being read, before it is known whether to show Welcome or Home. */
+    data object Starting : Screen
     data object Welcome : Screen
     data class Auth(val signUp: Boolean) : Screen
     data object Home : Screen
@@ -39,7 +42,7 @@ sealed interface Screen {
  */
 class AppViewModel(private val repository: ChatRepository, private val calls: CallManager? = null) : ViewModel() {
 
-    private val _stack = MutableStateFlow<List<Screen>>(listOf(Screen.Welcome))
+    private val _stack = MutableStateFlow<List<Screen>>(listOf(Screen.Starting))
     val stack: StateFlow<List<Screen>> = _stack.asStateFlow()
 
     private val _openChatId = MutableStateFlow<String?>(null)
@@ -50,16 +53,18 @@ class AppViewModel(private val repository: ChatRepository, private val calls: Ca
 
     init {
         viewModelScope.launch {
-            repository.currentUser.collect { user ->
-                val top = _stack.value.last()
-                if (user == null && top !is Screen.Welcome && top !is Screen.Auth) {
-                    _openChatId.value = null
-                    _tab.value = 0
-                    _stack.value = listOf(Screen.Welcome)
-                } else if (user != null && (top is Screen.Welcome || top is Screen.Auth)) {
-                    _stack.value = listOf(Screen.Home)
+            combine(repository.currentUser, repository.sessionReady) { user, ready -> (user != null) to ready }
+                .collect { (signedIn, ready) ->
+                    val root = _stack.value.first()
+                    if (signedIn && root != Screen.Home) {
+                        // Keeps a call that opened while the session was being restored.
+                        _stack.update { stack -> listOf(Screen.Home) + stack.filter { it is Screen.Call } }
+                    } else if (!signedIn && ready && root != Screen.Welcome) {
+                        _openChatId.value = null
+                        _tab.value = 0
+                        _stack.value = listOf(Screen.Welcome)
+                    }
                 }
-            }
         }
         // An incoming call opens the call screen on top of whatever is showing.
         calls?.let { manager ->
@@ -86,7 +91,7 @@ class AppViewModel(private val repository: ChatRepository, private val calls: Ca
         _openChatId.value = conversationId
         _tab.value = 0
         // Opening a chat from the "new chat" screen returns to Home so the chat is visible.
-        _stack.update { stack -> stack.takeWhile { it != Screen.Home } + Screen.Home }
+        _stack.value = listOf(Screen.Home)
     }
 
     /** Opens the direct chat with [userId], creating it on the server first if needed. */

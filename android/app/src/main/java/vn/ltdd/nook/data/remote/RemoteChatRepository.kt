@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -70,13 +71,19 @@ class RemoteChatRepository(
         client = base,
         scope = scope,
         accessToken = { tokens.current?.access },
-        beforeReconnect = { api.me() },
+        beforeReconnect = { refreshMe() },
         onOpen = { scope.launch { catchUp() } },
         onFrame = { frame -> scope.launch { handle(frame) } },
     )
 
     private val _currentUser = MutableStateFlow<User?>(null)
     override val currentUser: StateFlow<User?> = _currentUser.asStateFlow()
+
+    private val _sessionReady = MutableStateFlow(false)
+    override val sessionReady: StateFlow<Boolean> = _sessionReady.asStateFlow()
+
+    private val _synced = MutableStateFlow(false)
+    override val synced: StateFlow<Boolean> = _synced.asStateFlow()
 
     private val _users = MutableStateFlow<Map<String, User>>(emptyMap())
     override val users: StateFlow<Map<String, User>> = _users.asStateFlow()
@@ -112,17 +119,75 @@ class RemoteChatRepository(
     private val meId: String get() = _currentUser.value?.id.orEmpty()
 
     init {
-        // Stay signed in across restarts: tokens saved by a previous session are tried first.
         scope.launch {
-            if (tokens.load() == null) return@launch
             try {
-                onSignedIn(api.me())
-            } catch (e: HttpException) {
-                if (e.code() == 401) clearSession()
+                restoreSession()
             } catch (_: IOException) {
-                // Offline at launch: the user signs in again once the server is reachable.
+                // The saved session cannot be read: start signed out.
+            } finally {
+                _sessionReady.value = true
             }
         }
+    }
+
+    /**
+     * Stays signed in across restarts. The cached profile is shown at once, so neither a slow network nor being
+     * offline sends a signed-in user to the welcome page; the server is asked in the background, and only its
+     * refusal of the session signs the user out.
+     */
+    private suspend fun restoreSession() {
+        if (tokens.load() == null) return
+        val cached = tokens.loadProfile()
+        if (cached == null) {
+            // Signed in by a version that did not cache the profile: wait for the server this one time.
+            if (refreshMe()) startSync()
+            return
+        }
+        setMe(cached.copy(online = true))
+        _sessionReady.value = true
+        coroutineScope {
+            launch { refreshAll() }
+            if (refreshMe() && useSocket) socket.start()
+        }
+    }
+
+    /**
+     * Asks the server for the current profile (which also renews an expired access token).
+     * @return false when the session is over; true when it is fine or the server could not be reached.
+     */
+    private suspend fun refreshMe(): Boolean {
+        val dto = try {
+            api.me()
+        } catch (_: HttpException) {
+            null
+        } catch (_: IOException) {
+            null
+        }
+        // A refused refresh token, or signing out while waiting, has cleared the tokens.
+        if (tokens.current == null) return false
+        if (dto != null) saveMe(dto)
+        return true
+    }
+
+    private fun setMe(me: User) {
+        _users.update { it + (me.id to me) }
+        _currentUser.value = me
+    }
+
+    private suspend fun saveMe(dto: UserDto): User {
+        val me = dto.toModel().copy(online = true)
+        setMe(me)
+        try {
+            tokens.saveProfile(me)
+        } catch (_: IOException) {
+            // Only a cache: the next start asks the server instead.
+        }
+        return me
+    }
+
+    private suspend fun startSync() {
+        refreshAll()
+        if (useSocket) socket.start()
     }
 
     // ---------------------------------------------------------------- auth
@@ -139,8 +204,11 @@ class RemoteChatRepository(
 
     private suspend fun authenticate(call: suspend () -> AuthResponse): AuthResult = try {
         val res = call()
+        socket.stop()
         withContext(Dispatchers.IO) { tokens.save(Tokens(res.accessToken, res.refreshToken)) }
-        AuthResult.Success(onSignedIn(res.user))
+        val me = saveMe(res.user)
+        startSync()
+        AuthResult.Success(me)
     } catch (e: HttpException) {
         when (errorCode(e)) {
             "phone_taken" -> AuthResult.PhoneTaken
@@ -152,15 +220,6 @@ class RemoteChatRepository(
         AuthResult.NetworkError
     }
 
-    private suspend fun onSignedIn(dto: UserDto): User {
-        val me = dto.toModel().copy(online = true)
-        _users.update { it + (me.id to me) }
-        _currentUser.value = me
-        refreshAll()
-        if (useSocket) socket.start()
-        return me
-    }
-
     override fun signOut() {
         scope.launch { clearSession() }
     }
@@ -169,6 +228,7 @@ class RemoteChatRepository(
         socket.stop()
         withContext(Dispatchers.IO) { tokens.save(null) }
         _currentUser.value = null
+        _synced.value = false
         _users.value = emptyMap()
         _contactIds.value = emptySet()
         _conversations.value = emptyList()
@@ -206,12 +266,15 @@ class RemoteChatRepository(
                 }
             }
             _conversations.value = mergeConversations(fresh)
+            _synced.value = true
         }
         calls.await()?.let { list -> _calls.value = list.map { it.toModel() } }
     }
 
     /** After a reconnect: reload lists and the history of conversations already open, then resend what failed. */
     internal suspend fun catchUp() {
+        // Still unknown when a session without a cached profile started offline.
+        if (_currentUser.value == null && !refreshMe()) return
         refreshAll(announceNew = true)
         loaded.toList().forEach { loadHistory(it) }
         failedSends.keys.toList().forEach { id -> failedSends[id]?.let { retry(it.conversationId, id) } }
@@ -404,14 +467,9 @@ class RemoteChatRepository(
     override fun updateProfile(name: String, bio: String) {
         val user = _currentUser.value ?: return
         val updated = user.copy(name = name.trim().ifEmpty { user.name }, bio = bio.trim())
-        _currentUser.value = updated
-        _users.update { it + (updated.id to updated) }
+        setMe(updated)
         scope.launch {
-            runCatching { api.updateMe(UpdateProfileRequest(updated.name, updated.bio)) }.onSuccess { dto ->
-                val fresh = dto.toModel().copy(online = true)
-                _currentUser.value = fresh
-                _users.update { it + (fresh.id to fresh) }
-            }
+            runCatching { api.updateMe(UpdateProfileRequest(updated.name, updated.bio)) }.onSuccess { saveMe(it) }
         }
     }
 

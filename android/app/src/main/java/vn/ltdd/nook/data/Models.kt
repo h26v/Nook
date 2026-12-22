@@ -1,5 +1,9 @@
 package vn.ltdd.nook.data
 
+import kotlinx.serialization.Serializable
+
+/** Serializable so the signed-in user can be cached on the device (see [ProfileStore]). */
+@Serializable
 data class User(
     val id: String,
     val name: String,

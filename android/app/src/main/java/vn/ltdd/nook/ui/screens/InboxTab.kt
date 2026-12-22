@@ -139,7 +139,15 @@ fun InboxTab(
         }
 
         if (state.pinned.isEmpty() && state.recent.isEmpty()) {
-            item(key = "emptyInbox") { EmptyInbox(onNewChat, onNewGroup) }
+            item(key = "emptyInbox") {
+                if (state.loading) {
+                    Box(Modifier.fillMaxWidth().padding(vertical = 64.dp), contentAlignment = Alignment.Center) {
+                        androidx.compose.material3.CircularProgressIndicator(color = Nook.Ember, modifier = Modifier.size(28.dp), strokeWidth = 2.5.dp)
+                    }
+                } else {
+                    EmptyInbox(onNewChat, onNewGroup)
+                }
+            }
             return@LazyColumn
         }
 

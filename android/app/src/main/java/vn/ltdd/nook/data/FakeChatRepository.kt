@@ -19,11 +19,13 @@ import kotlinx.coroutines.launch
  *
  * @param scope scope for simulated work (auto-replies, message status changes).
  * @param simulateReplies disabled in unit tests so results do not depend on timing.
+ * @param profiles keeps the user signed in across restarts; without it every start is signed out.
  */
 class FakeChatRepository(
     private val scope: CoroutineScope,
     private val now: () -> Long = System::currentTimeMillis,
     private val simulateReplies: Boolean = true,
+    private val profiles: ProfileStore? = null,
 ) : ChatRepository {
 
     private val minute = 60_000L
@@ -52,6 +54,9 @@ class FakeChatRepository(
     private val _currentUser = MutableStateFlow<User?>(null)
     override val currentUser: StateFlow<User?> = _currentUser.asStateFlow()
 
+    private val _sessionReady = MutableStateFlow(profiles == null)
+    override val sessionReady: StateFlow<Boolean> = _sessionReady.asStateFlow()
+
     private val _users = MutableStateFlow(seedUsers.associateBy { it.id })
     override val users: StateFlow<Map<String, User>> = _users.asStateFlow()
 
@@ -67,6 +72,18 @@ class FakeChatRepository(
 
     init {
         seed()
+        if (profiles != null) {
+            scope.launch {
+                val saved = profiles.loadProfile()
+                if (saved != null && _currentUser.value == null) setMe(saved)
+                _sessionReady.value = true
+            }
+        }
+    }
+
+    private fun setMe(user: User) {
+        _users.update { it + (user.id to user) }
+        _currentUser.value = user
     }
 
     private fun msg(conv: String, from: String, body: MessageBody, minutesAgo: Long, status: MessageStatus = MessageStatus.Seen) =
@@ -137,7 +154,8 @@ class FakeChatRepository(
         val e164 = PhoneNumbers.normalizeVn(phone) ?: return AuthResult.InvalidPhone
         val user = _users.value.values.firstOrNull { it.phone == e164 }
         if (user == null || passwords[e164] != password) return AuthResult.WrongCredentials
-        _currentUser.value = user
+        setMe(user)
+        profiles?.saveProfile(user)
         return AuthResult.Success(user)
     }
 
@@ -147,13 +165,14 @@ class FakeChatRepository(
         // Mock only: a new account takes over the "me" seed data so the demo has conversations.
         val user = me.copy(name = name.trim(), phone = e164, bio = "")
         passwords[e164] = password
-        _users.update { it + (user.id to user) }
-        _currentUser.value = user
+        setMe(user)
+        profiles?.saveProfile(user)
         return AuthResult.Success(user)
     }
 
     override fun signOut() {
         _currentUser.value = null
+        scope.launch { profiles?.saveProfile(null) }
     }
 
     override suspend fun sendAttachment(conversationId: String, attachment: Attachment) {
@@ -260,8 +279,8 @@ class FakeChatRepository(
     override fun updateProfile(name: String, bio: String) {
         val user = _currentUser.value ?: return
         val updated = user.copy(name = name.trim().ifEmpty { user.name }, bio = bio.trim())
-        _currentUser.value = updated
-        _users.update { it + (updated.id to updated) }
+        setMe(updated)
+        scope.launch { profiles?.saveProfile(updated) }
     }
 
     override fun logCall(conversationId: String, video: Boolean, durationSec: Int) {

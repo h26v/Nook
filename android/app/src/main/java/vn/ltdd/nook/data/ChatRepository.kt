@@ -1,6 +1,7 @@
 package vn.ltdd.nook.data
 
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.emptyFlow
@@ -25,6 +26,16 @@ sealed interface AuthResult {
  */
 interface ChatRepository {
     val currentUser: StateFlow<User?>
+
+    /**
+     * False while the saved session is still being read at launch. Until it turns true, a null [currentUser]
+     * means "not known yet", not "signed out".
+     */
+    val sessionReady: StateFlow<Boolean>
+
+    /** True once the inbox has loaded since signing in; until then an empty [conversations] is not an empty inbox. */
+    val synced: StateFlow<Boolean> get() = MutableStateFlow(true)
+
     val users: StateFlow<Map<String, User>>
     val contactIds: StateFlow<Set<String>>
     val conversations: StateFlow<List<Conversation>>

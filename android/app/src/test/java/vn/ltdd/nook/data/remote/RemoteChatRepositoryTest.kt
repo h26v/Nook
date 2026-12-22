@@ -17,6 +17,7 @@ import mockwebserver3.RecordedRequest
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -26,7 +27,9 @@ import vn.ltdd.nook.data.AuthResult
 import vn.ltdd.nook.data.CallSignal
 import vn.ltdd.nook.data.MessageBody
 import vn.ltdd.nook.data.MessageStatus
+import vn.ltdd.nook.data.User
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 /**
@@ -40,6 +43,7 @@ class RemoteChatRepositoryTest {
     private lateinit var scope: CoroutineScope
 
     private val me = UserDto("me", "Me", "+84901234567")
+    private val cachedMe = User("me", "Cached name", "+84901234567", hue = 1f)
     private val tram = UserDto("u8", "Tram", "+84888999000")
 
     private fun json(body: String, code: Int = 200) = MockResponse.Builder().code(code).addHeader("Content-Type", "application/json").body(body).build()
@@ -149,6 +153,87 @@ class RemoteChatRepositoryTest {
         val repo = repo(tokens)
         eventually { tokens.current == null }
         assertNull(repo.currentUser.value)
+    }
+
+    @Test
+    fun `a cached profile signs the user in before the server answers`() = runBlocking {
+        val tokens = MemoryTokenStore(Tokens("access1", "refresh1")).apply { saveProfile(cachedMe) }
+        val answer = CountDownLatch(1)
+        routes["GET /me"] = {
+            answer.await(5, TimeUnit.SECONDS)
+            json(UserDto.serializer(), me.copy(name = "New name"))
+        }
+        val repo = repo(tokens)
+        eventually { repo.sessionReady.value }
+        assertEquals("Cached name", repo.currentUser.value?.name)
+
+        answer.countDown()
+        eventually { repo.currentUser.value?.name == "New name" }
+        eventually { runBlocking { tokens.loadProfile() }?.name == "New name" }
+    }
+
+    @Test
+    fun `an unreachable server at launch does not sign the user out`() = runBlocking {
+        server.close()
+        val tokens = MemoryTokenStore(Tokens("access1", "refresh1")).apply { saveProfile(cachedMe) }
+        val repo = repo(tokens)
+        eventually { repo.sessionReady.value }
+        delay(300)
+        assertEquals("Cached name", repo.currentUser.value?.name)
+        assertEquals(Tokens("access1", "refresh1"), tokens.current)
+        assertFalse("The inbox has not loaded", repo.synced.value)
+    }
+
+    @Test
+    fun `a failing token refresh at launch does not sign the user out`() = runBlocking {
+        routes["GET /me"] = { json("""{"error":"unauthorized"}""", 401) }
+        routes["POST /auth/refresh"] = { json("""{"error":"boom"}""", 500) }
+        val tokens = MemoryTokenStore(Tokens("old", "refresh1")).apply { saveProfile(cachedMe) }
+        val repo = repo(tokens)
+        eventually { requests.any { it.url.encodedPath == "/auth/refresh" } }
+        delay(200)
+        assertEquals("Cached name", repo.currentUser.value?.name)
+        assertEquals("refresh1", tokens.current?.refresh)
+    }
+
+    @Test
+    fun `a session the server refuses ends after the cached profile was shown`() = runBlocking {
+        routes["GET /me"] = { json("""{"error":"unauthorized"}""", 401) }
+        routes["POST /auth/refresh"] = { json("""{"error":"invalid_refresh_token"}""", 401) }
+        val tokens = MemoryTokenStore(Tokens("old", "bad")).apply { saveProfile(cachedMe) }
+        val repo = repo(tokens)
+        eventually { repo.sessionReady.value && repo.currentUser.value == null }
+        assertNull(tokens.loadProfile())
+    }
+
+    @Test
+    fun `a session saved without a profile waits for the server`() = runBlocking {
+        val answer = CountDownLatch(1)
+        routes["GET /me"] = {
+            answer.await(5, TimeUnit.SECONDS)
+            json(UserDto.serializer(), me)
+        }
+        val tokens = MemoryTokenStore(Tokens("access1", "refresh1"))
+        val repo = repo(tokens)
+        delay(200)
+        assertFalse(repo.sessionReady.value)
+        answer.countDown()
+        eventually { repo.sessionReady.value }
+        assertEquals("me", repo.currentUser.value?.id)
+        assertEquals("me", tokens.loadProfile()?.id)
+    }
+
+    @Test
+    fun `signing out forgets the cached profile`() = runBlocking {
+        val tokens = MemoryTokenStore()
+        val repo = repo(tokens)
+        repo.signIn("0901234567", "123456")
+        assertEquals("me", tokens.loadProfile()?.id)
+        assertTrue(repo.synced.value)
+        repo.signOut()
+        eventually { repo.currentUser.value == null && tokens.current == null }
+        assertNull(tokens.loadProfile())
+        assertFalse(repo.synced.value)
     }
 
     @Test

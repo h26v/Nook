@@ -1,5 +1,6 @@
 package vn.ltdd.nook.ui
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -20,6 +21,9 @@ import org.junit.Test
 import vn.ltdd.nook.R
 import vn.ltdd.nook.data.FakeChatRepository
 import vn.ltdd.nook.data.MessageBody
+import vn.ltdd.nook.data.ProfileStore
+import vn.ltdd.nook.data.User
+import vn.ltdd.nook.data.remote.MemoryTokenStore
 import vn.ltdd.nook.ui.screens.AuthViewModel
 import vn.ltdd.nook.ui.screens.ChatViewModel
 import vn.ltdd.nook.ui.screens.InboxViewModel
@@ -157,6 +161,28 @@ class ViewModelsTest {
         assertTrue(vm.createGroup { created = it })
         assertNotNull(created)
         assertEquals("", vm.state.value.groupName)
+    }
+
+    @Test
+    fun `a signed-in start goes to the inbox without passing the welcome page`() = runTest(dispatcher) {
+        val profiles = MemoryTokenStore().apply { saveProfile(User("me", "Lan", "+84901234567", hue = 1f)) }
+        val release = CompletableDeferred<Unit>()
+        val slow = object : ProfileStore by profiles {
+            override suspend fun loadProfile(): User? = release.await().let { profiles.loadProfile() }
+        }
+        val app = AppViewModel(FakeChatRepository(backgroundScope, simulateReplies = false, profiles = slow))
+        val seen = mutableListOf<Screen>()
+        backgroundScope.launch { app.stack.collect { seen += it.last() } }
+        assertEquals(listOf<Screen>(Screen.Starting), seen)
+        release.complete(Unit)
+        assertEquals(listOf(Screen.Starting, Screen.Home), seen)
+        assertFalse("Back from the inbox leaves the app", app.back())
+    }
+
+    @Test
+    fun `a signed-out start shows the welcome page`() = runTest(dispatcher) {
+        val app = AppViewModel(FakeChatRepository(backgroundScope, simulateReplies = false, profiles = MemoryTokenStore()))
+        assertEquals(listOf<Screen>(Screen.Welcome), app.stack.value)
     }
 
     @Test
