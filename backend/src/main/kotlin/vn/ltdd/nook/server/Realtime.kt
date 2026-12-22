@@ -51,6 +51,13 @@ class Realtime(private val service: ChatService, val hub: Hub) {
     }
 
     suspend fun messagesSeen(seen: List<MessageDto>) {
+    /** A group was created or got new members. Every member gets their own view of it (unread, pinned). */
+    suspend fun conversationUpdated(conversationId: UUID) {
+        for (member in service.memberIds(conversationId)) {
+            hub.send(listOf(member), "conversation.updated", ConversationDto.serializer(), service.conversation(conversationId, member))
+        }
+    }
+
         for (m in seen) {
             hub.send(listOf(UUID.fromString(m.senderId)), "message.status", StatusEvent.serializer(), StatusEvent(m.id, m.conversationId, "seen"))
         }

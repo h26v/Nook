@@ -83,7 +83,15 @@ fun Route.apiRoutes(config: AppConfig, service: ChatService, tokens: Tokens, rea
             }
             post("/group") {
                 val req = call.receive<GroupRequest>()
-                call.respond(service.createGroup(call.userId(), req.title, req.memberIds.map { it.toUuid() }))
+                val group = service.createGroup(call.userId(), req.title, req.memberIds.map { it.toUuid() })
+                realtime.conversationUpdated(UUID.fromString(group.id))
+                call.respond(group)
+            }
+            post("/{id}/members") {
+                val req = call.receive<AddMembersRequest>()
+                val added = service.addMembers(call.conversationId(), call.userId(), req.memberIds.map { it.toUuid() })
+                if (added) realtime.conversationUpdated(call.conversationId())
+                call.respond(service.conversation(call.conversationId(), call.userId()))
             }
             get("/{id}") { call.respond(service.conversation(call.conversationId(), call.userId())) }
             get("/{id}/messages") {

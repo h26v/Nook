@@ -6,6 +6,7 @@ import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.greater
 import org.jetbrains.exposed.v1.core.isNull
+import org.jetbrains.exposed.v1.core.greaterEq
 import org.jetbrains.exposed.v1.core.lessEq
 import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.less
@@ -179,6 +180,23 @@ class ChatService(
     }
 
     suspend fun setPinned(conversationId: UUID, userId: UUID, pinned: Boolean) = db.query {
+    /**
+     * Any member may add people. They see the whole history, but only messages from now on count as unread.
+     * @return whether anyone new was added; people who are already in the group are skipped.
+     */
+    suspend fun addMembers(conversationId: UUID, me: UUID, memberIds: List<UUID>): Boolean = db.query {
+        requireMember(conversationId, me)
+        if (!isGroupInternal(conversationId)) throw ApiException(400, "not_a_group")
+        val added = memberIds.distinct() - membersOf(conversationId).toSet()
+        if (added.isEmpty()) return@query false
+        val found = Users.select(Users.id).where { Users.id inList added }.count()
+        if (found != added.size.toLong()) throw ApiException(404, "member_not_found")
+        addMembers(conversationId, added)
+        true
+    }
+
+    suspend fun isGroup(conversationId: UUID): Boolean = db.query { isGroupInternal(conversationId) }
+
         requireMember(conversationId, userId)
         ConversationMembers.update({ (ConversationMembers.conversationId eq conversationId) and (ConversationMembers.userId eq userId) }) {
             it[ConversationMembers.pinned] = pinned
@@ -394,28 +412,10 @@ class ChatService(
     private fun JdbcTransaction.conversationFor(id: UUID, userId: UUID): ConversationDto {
         val conv = Conversations.selectAll().where { Conversations.id eq id }.single()
         val members = membersOf(id)
-        val pinned = ConversationMembers.select(ConversationMembers.pinned)
+        val membership = ConversationMembers.selectAll()
             .where { (ConversationMembers.conversationId eq id) and (ConversationMembers.userId eq userId) }
             .single()[ConversationMembers.pinned]
         val reads = readPointers(id)
-        val myPointer = reads[userId] ?: 0L
-        val unread = Messages.selectAll()
-            .where { (Messages.conversationId eq id) and (Messages.id greater myPointer) and (Messages.senderId neq userId) }
-            .count().toInt()
-        val last = Messages.selectAll().where { Messages.conversationId eq id }
-            .orderBy(Messages.id, SortOrder.DESC).limit(1).singleOrNull()?.toMessage(reads)
-        return ConversationDto(
-            id = id.toString(),
-            isGroup = conv[Conversations.isGroup],
-            title = conv[Conversations.title],
-            memberIds = members.map(UUID::toString),
-            pinned = pinned,
-            unread = unread,
-            lastMessage = last,
-            createdAt = conv[Conversations.createdAt],
-        username = this[Users.username],
-        )
-    }
     /** Runs a write on `users`. The unique constraints settle two people claiming the same value at once. */
     private suspend fun uniqueUser(block: JdbcTransaction.() -> UserDto): UserDto = try {
         db.query(block)
@@ -439,6 +439,27 @@ class ChatService(
     private fun JdbcTransaction.isGroupInternal(conversationId: UUID): Boolean =
         Conversations.select(Conversations.isGroup).where { Conversations.id eq conversationId }.singleOrNull()?.get(Conversations.isGroup) == true
 
+        val myPointer = reads[userId] ?: 0L
+        val unread = Messages.selectAll()
+            .where {
+                (Messages.conversationId eq id) and (Messages.id greater myPointer) and (Messages.senderId neq userId) and
+                    (Messages.sentAt greaterEq membership[ConversationMembers.joinedAt])
+            }
+            .count().toInt()
+        val last = Messages.selectAll().where { Messages.conversationId eq id }
+            .orderBy(Messages.id, SortOrder.DESC).limit(1).singleOrNull()?.toMessage(reads)
+        return ConversationDto(
+            id = id.toString(),
+            isGroup = conv[Conversations.isGroup],
+            title = conv[Conversations.title],
+            memberIds = members.map(UUID::toString),
+            pinned = membership[ConversationMembers.pinned],
+            unread = unread,
+            lastMessage = last,
+            createdAt = conv[Conversations.createdAt],
+        username = this[Users.username],
+        )
+    }
 
     /** "seen" once any member other than the sender has read up to this message. */
     private fun ResultRow.toMessage(reads: Map<UUID, Long>): MessageDto {

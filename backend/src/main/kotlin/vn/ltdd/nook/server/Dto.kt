@@ -90,6 +90,7 @@ data class CallLogDto(
 @Serializable data class AddContactRequest(val userId: String)
 @Serializable data class DirectRequest(val userId: String)
 @Serializable data class GroupRequest(val title: String, val memberIds: List<String>)
+@Serializable data class AddMembersRequest(val memberIds: List<String>)
 @Serializable data class SendMessageRequest(val clientId: String, val body: MessageBodyDto)
 @Serializable data class ReadRequest(val upToMessageId: String)
 @Serializable data class PinRequest(val pinned: Boolean)
