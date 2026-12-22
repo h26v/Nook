@@ -59,6 +59,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
+import kotlin.math.abs
+import kotlin.math.ln
 import vn.ltdd.nook.R
 import vn.ltdd.nook.call.CallEngine
 import vn.ltdd.nook.call.VideoSurfaces
@@ -179,7 +181,6 @@ fun CallScreen(viewModel: BaseCallViewModel, repository: ChatRepository, group: 
                     }
                     CallGrid(
                         count = ui.participants.size + 1,
-                        wide = wide,
                         modifier = Modifier.weight(1f).fillMaxWidth().padding(vertical = if (wide) 8.dp else 16.dp),
                     ) { i, modifier ->
                         val other = ui.participants.getOrNull(i)
@@ -249,21 +250,22 @@ fun CallScreen(viewModel: BaseCallViewModel, repository: ChatRepository, group: 
     }
 }
 
-/** How many tiles go side by side in a group call. */
-internal fun callGridColumns(count: Int, wide: Boolean): Int = when {
-    wide && count == 4 -> 2
-    wide -> count.coerceIn(1, 3)
-    count <= 2 -> 1
-    else -> 2
+/** How many of [count] tiles go side by side so that they come out as square as possible, with few gaps. */
+internal fun callGridColumns(count: Int, width: Float, height: Float): Int = (1..count.coerceAtLeast(1)).minBy { columns ->
+    val rows = (count + columns - 1) / columns
+    abs(ln((width / columns) / (height / rows))) + 0.25f * (rows * columns - count)
 }
 
 /** Tiles that share the space evenly; a last row that is not full stretches. */
 @Composable
-private fun CallGrid(count: Int, wide: Boolean, modifier: Modifier, tile: @Composable (index: Int, modifier: Modifier) -> Unit) {
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        (0 until count).chunked(callGridColumns(count, wide)).forEach { row ->
-            Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                row.forEach { i -> tile(i, Modifier.weight(1f).fillMaxHeight()) }
+private fun CallGrid(count: Int, modifier: Modifier, tile: @Composable (index: Int, modifier: Modifier) -> Unit) {
+    BoxWithConstraints(modifier) {
+        val columns = callGridColumns(count, maxWidth.value, maxHeight.value.coerceAtLeast(1f))
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            (0 until count).chunked(columns).forEach { row ->
+                Row(Modifier.weight(1f).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    row.forEach { i -> tile(i, Modifier.weight(1f).fillMaxHeight()) }
+                }
             }
         }
     }

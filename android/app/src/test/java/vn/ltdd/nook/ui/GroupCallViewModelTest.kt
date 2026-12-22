@@ -270,8 +270,10 @@ class GroupCallViewModelTest {
 
     @Test
     fun `tiles are laid out for the shape of the screen`() {
-        assertEquals(listOf(1, 1, 2, 2, 2, 2), (1..6).map { callGridColumns(it, wide = false) })
-        assertEquals(listOf(1, 2, 3, 2, 3, 3), (1..6).map { callGridColumns(it, wide = true) })
+        fun columns(width: Float, height: Float) = (1..6).map { callGridColumns(it, width, height) }
+        assertEquals("Phone, upright", listOf(1, 1, 2, 2, 2, 2), columns(363f, 520f))
+        assertEquals("Phone on its side", listOf(1, 2, 3, 4, 5, 6), columns(680f, 180f))
+        assertEquals("Tablet on its side", listOf(1, 2, 3, 2, 3, 3), columns(1200f, 600f))
     }
 
     private companion object {
