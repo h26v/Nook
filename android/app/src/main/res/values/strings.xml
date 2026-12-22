@@ -77,6 +77,9 @@
     <string name="message_hint">Message</string>
     <string name="send">Send</string>
     <string name="back">Back</string>
+    <string name="emoji">Emoji</string>
+    <string name="show_keyboard">Keyboard</string>
+    <string name="delete">Delete</string>
     <string name="attach">Attach</string>
     <string name="attach_photo">Photo</string>
     <string name="attach_camera">Camera</string>

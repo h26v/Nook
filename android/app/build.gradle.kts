@@ -93,6 +93,9 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.10.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.10.0")
 
+    // Emoji picker for the chat input.
+    implementation("androidx.emoji2:emoji2-emojipicker:1.6.0")
+
     // Networking: REST with Retrofit, realtime with an OkHttp WebSocket.
     implementation("com.squareup.okhttp3:okhttp:5.1.0")
     implementation("com.squareup.retrofit2:retrofit:3.0.0")

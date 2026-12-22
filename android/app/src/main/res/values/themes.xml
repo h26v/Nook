@@ -5,4 +5,12 @@
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
     </style>
+
+    <!-- The app is always dark, so the emoji picker must not follow the system's light mode. -->
+    <style name="Theme.Nook.EmojiPicker" parent="Theme.AppCompat.NoActionBar">
+        <item name="colorAccent">@color/ember</item>
+        <item name="colorControlNormal">@color/mist</item>
+        <item name="android:textColorPrimary">@color/mist</item>
+        <item name="android:colorBackground">@color/ink3</item>
+    </style>
 </resources>

@@ -24,15 +24,18 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -59,6 +62,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.input.pointer.pointerInput
@@ -73,7 +78,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -81,11 +88,13 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.core.content.ContextCompat
 import coil3.compose.AsyncImage
 import vn.ltdd.nook.R
@@ -96,15 +105,19 @@ import vn.ltdd.nook.data.MessageStatus
 import vn.ltdd.nook.data.User
 import vn.ltdd.nook.ui.Format
 import vn.ltdd.nook.ui.components.Avatar
+import vn.ltdd.nook.ui.components.EmojiPanel
 import vn.ltdd.nook.ui.components.GradientArt
 import vn.ltdd.nook.ui.components.GroupAvatar
 import vn.ltdd.nook.ui.components.IconCircle
 import vn.ltdd.nook.ui.components.NookIcons
+import vn.ltdd.nook.ui.components.deleteBackward
+import vn.ltdd.nook.ui.components.insert
 import vn.ltdd.nook.ui.components.pressable
 import vn.ltdd.nook.ui.members
 import vn.ltdd.nook.ui.theme.Nook
 import vn.ltdd.nook.ui.title
 
+@OptIn(ExperimentalLayoutApi::class) // WindowInsets.isImeVisible
 @Composable
 fun ChatScreen(
     viewModel: ChatViewModel,
@@ -177,6 +190,26 @@ fun ChatScreen(
     }
     val listState = rememberLazyListState()
     var trayOpen by rememberSaveable { mutableStateOf(false) }
+
+    // The view model keeps the text; the cursor lives here, because an emoji goes in where the cursor is.
+    var input by rememberSaveable(viewModel.conversationId, stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(TextFieldValue(draft, TextRange(draft.length)))
+    }
+    fun onInput(value: TextFieldValue) {
+        val changed = value.text != input.text
+        input = value
+        if (changed) viewModel.onDraft(value.text)
+    }
+    // Restored after the system killed the app in the background.
+    LaunchedEffect(viewModel) { if (input.text != viewModel.draft.value) viewModel.onDraft(input.text) }
+
+    // The emoji panel takes the keyboard's place: opening one closes the other.
+    var emojiOpen by rememberSaveable { mutableStateOf(false) }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val inputFocus = remember { FocusRequester() }
+    val keyboardVisible = WindowInsets.isImeVisible
+    LaunchedEffect(keyboardVisible) { if (keyboardVisible) emojiOpen = false }
+    BackHandler(enabled = emojiOpen) { emojiOpen = false }
     var viewingPhoto by rememberSaveable { mutableStateOf<String?>(null) }
 
     // Reversed list (newest at index 0) keeps the view anchored to the bottom like a real chat app.
@@ -258,15 +291,31 @@ fun ChatScreen(
                 }
             }
             Composer(
-                draft = draft,
-                onDraft = viewModel::onDraft,
+                input = input,
+                onInput = ::onInput,
+                focus = inputFocus,
+                emojiOpen = emojiOpen,
+                onToggleEmoji = {
+                    trayOpen = false
+                    if (emojiOpen) {
+                        emojiOpen = false
+                        inputFocus.requestFocus()
+                        keyboard?.show()
+                    } else {
+                        keyboard?.hide()
+                        emojiOpen = true
+                    }
+                },
                 trayOpen = trayOpen,
-                onToggleTray = { trayOpen = !trayOpen },
-                onSend = viewModel::sendText,
+                onToggleTray = { trayOpen = !trayOpen; emojiOpen = false },
+                onSend = {
+                    viewModel.sendText()
+                    input = TextFieldValue()
+                },
                 onPhoto = { onPhoto(); trayOpen = false },
                 onCamera = { onCamera(); trayOpen = false },
                 onFile = { onFile(); trayOpen = false },
-                onVoice = { onVoice(); trayOpen = false },
+                onVoice = { onVoice(); trayOpen = false; emojiOpen = false },
                 recordingSeconds = recording,
                 onCancelRecording = viewModel::cancelRecording,
             )
@@ -666,8 +715,11 @@ private fun TypingBubble(user: User?, isGroup: Boolean, modifier: Modifier = Mod
 
 @Composable
 private fun Composer(
-    draft: String,
-    onDraft: (String) -> Unit,
+    input: TextFieldValue,
+    onInput: (TextFieldValue) -> Unit,
+    focus: FocusRequester,
+    emojiOpen: Boolean,
+    onToggleEmoji: () -> Unit,
     trayOpen: Boolean,
     onToggleTray: () -> Unit,
     onSend: () -> Unit,
@@ -710,30 +762,39 @@ private fun Composer(
                 modifier = Modifier.graphicsLayer { rotationZ = rotation },
             )
             Spacer(Modifier.width(8.dp))
-            Box(
+            Row(
                 Modifier
                     .weight(1f)
                     .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(24.dp))
                     .background(Nook.Ink2)
-                    .border(1.dp, Nook.Line, RoundedCornerShape(24.dp))
-                    .padding(horizontal = 18.dp, vertical = 13.dp),
-                contentAlignment = Alignment.CenterStart,
+                    .border(1.dp, Nook.Line, RoundedCornerShape(24.dp)),
+                verticalAlignment = Alignment.Bottom,
             ) {
-                if (draft.isEmpty()) Text(stringResource(R.string.message_hint), style = MaterialTheme.typography.bodyLarge, color = Nook.Mist)
-                BasicTextField(
-                    value = draft,
-                    onValueChange = onDraft,
-                    textStyle = MaterialTheme.typography.bodyLarge.copy(color = Nook.Bone),
-                    cursorBrush = SolidColor(Nook.Ember),
-                    maxLines = 5,
-                    keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
-                    modifier = Modifier.fillMaxWidth(),
-                )
+                Box(Modifier.weight(1f).padding(start = 18.dp, top = 13.dp, bottom = 13.dp), contentAlignment = Alignment.CenterStart) {
+                    if (input.text.isEmpty()) Text(stringResource(R.string.message_hint), style = MaterialTheme.typography.bodyLarge, color = Nook.Mist)
+                    BasicTextField(
+                        value = input,
+                        onValueChange = onInput,
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = Nook.Bone),
+                        cursorBrush = SolidColor(Nook.Ember),
+                        maxLines = 5,
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                        modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                    )
+                }
+                Box(Modifier.size(48.dp).clip(CircleShape).pressable(onClick = onToggleEmoji), contentAlignment = Alignment.Center) {
+                    Icon(
+                        if (emojiOpen) NookIcons.Keyboard else NookIcons.Smile,
+                        stringResource(if (emojiOpen) R.string.show_keyboard else R.string.emoji),
+                        tint = if (emojiOpen) Nook.Ember else Nook.Mist,
+                        modifier = Modifier.size(22.dp),
+                    )
+                }
             }
             Spacer(Modifier.width(8.dp))
             AnimatedContent(
-                draft.isNotBlank(),
+                input.text.isNotBlank(),
                 transitionSpec = { scaleIn(spring(dampingRatio = 0.55f)) + fadeIn() togetherWith scaleOut() + fadeOut() },
                 label = "sendSwap",
             ) { canSend ->
@@ -743,6 +804,13 @@ private fun Composer(
                     IconCircle(NookIcons.Mic, stringResource(R.string.attach_voice), onVoice, size = 48.dp)
                 }
             }
+        }
+        AnimatedVisibility(emojiOpen, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+            EmojiPanel(
+                onPick = { onInput(input.insert(it)) },
+                onBackspace = { onInput(input.deleteBackward()) },
+                modifier = Modifier.padding(top = 10.dp),
+            )
         }
     }
 }

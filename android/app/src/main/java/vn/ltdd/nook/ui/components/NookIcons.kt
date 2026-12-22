@@ -96,6 +96,13 @@ object NookIcons {
     val LogOut = icon("LogOut", "M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4", "M16 17l5-5-5-5", "M21 12H9")
     val Pin = icon("Pin", "M12 17v5", "M9 3h6l-1 6 3 3v2H7v-2l3-3z")
     val Speaker = icon("Speaker", "M4 9h4l5-4v14l-5-4H4z", "M17 9a4 4 0 0 1 0 6", "M19.5 6.5a8 8 0 0 1 0 11")
+    val Smile = icon("Smile", "M21 12a9 9 0 1 1-18 0a9 9 0 1 1 18 0z", "M8 14.5a4.6 4.6 0 0 0 8 0", "M9 9.3v0.6", "M15 9.3v0.6")
+    val Keyboard = icon(
+        "Keyboard",
+        "M4 6h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1z",
+        "M7 10h0.01", "M10.3 10h0.01", "M13.7 10h0.01", "M17 10h0.01", "M8 14.3h8",
+    )
+    val Backspace = icon("Backspace", "M9 5h11a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H9l-6-7z", "M12 9.5l5 5", "M17 9.5l-5 5")
     val Camera = icon(
         "Camera",
         "M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z",

@@ -73,6 +73,9 @@
     <string name="message_hint">Nhắn tin</string>
     <string name="send">Gửi</string>
     <string name="back">Quay lại</string>
+    <string name="emoji">Biểu tượng cảm xúc</string>
+    <string name="show_keyboard">Bàn phím</string>
+    <string name="delete">Xoá</string>
     <string name="attach">Đính kèm</string>
     <string name="attach_photo">Ảnh</string>
     <string name="attach_camera">Máy ảnh</string>
