@@ -1,7 +1,7 @@
 # Nook back end
 
-Ktor (Kotlin) server for the Nook chat app: phone number accounts, contacts, direct and group chat, read receipts,
-file uploads, call history and a WebSocket for realtime events and call signaling.
+Ktor (Kotlin) server for the Nook chat app: phone number accounts with usernames, contacts, direct and group chat,
+read receipts, file uploads, call history and a WebSocket for realtime events and the signaling of 1-1 and group calls.
 It implements the API contract in [docs/HANDOFF.md](../docs/HANDOFF.md).
 
 ## Stack
@@ -23,7 +23,7 @@ docker compose up -d      # PostgreSQL on 5432, MinIO on 9000 (console on 9001)
 ```
 
 - Demo account: `0901 234 567` / `123456`. Every seeded account uses `123456`.
-  To demo "add a user by phone number", look up `0888 999 000`.
+  To demo adding a friend, look up `0888 999 000` or the username `hongoctram`.
 - From the Android emulator the server is `http://10.0.2.2:8080`. On LDPlayer or a real phone, use the computer's LAN IP,
   or run `adb reverse tcp:8080 tcp:8080` and use `http://localhost:8080`.
 - If port 5432 is taken or reserved (Windows with Hyper-V reserves some ranges), pick another one:
@@ -55,8 +55,8 @@ All settings are environment variables.
 ```
 
 Docker must be running: the tests start a PostgreSQL container once and empty the tables before each test.
-They cover auth, profile, lookup, contacts, direct and group conversations, paging, read receipts,
-uploads, WebSocket push, typing, presence and call signaling with the call history.
+They cover auth, profile, usernames and their migration, lookup, contacts, direct and group conversations, adding members,
+paging, read receipts, uploads, WebSocket push, typing, presence, and 1-1 and group call signaling with the call history.
 
 ## Testing calls without a second phone
 
@@ -68,16 +68,27 @@ It prints when the call connects and how many audio and video frames it received
 python -m venv .venv && .venv/Scripts/pip install -r tools/requirements.txt   # macOS/Linux: .venv/bin/pip
 .venv/Scripts/python tools/callpeer.py answer 0912345678 123456 20            # wait for the phone to call, talk 20 s
 .venv/Scripts/python tools/callpeer.py call 0912345678 123456 <conversationId> video 15
+
+# Group calls: run several at once, one account each
+.venv/Scripts/python tools/callpeer.py group-answer 0933221100 123456 30      # wait for a group call, join it, leave after 30 s
+.venv/Scripts/python tools/callpeer.py group 0912345678 123456 <conversationId> video 30   # start one, or join the running one
 ```
 
 ## Design notes
 
 - **Phone numbers** are normalized to E.164 with the same rules as `android/.../data/PhoneNumbers.kt`.
+- **Usernames** are unique and lowercase. `V3__usernames.sql` gives accounts from before usernames one made from their name.
+- **Phone privacy**: a username is meant to be shared, a phone number is not. `contacts.knows_phone` records who found whom by
+  number; everyone else gets an empty `phone`. Contacts from before `V5__contact_knows_phone.sql` could only be made by number, so they keep it.
 - **Direct chats** have a unique `direct_key` (the two user ids sorted), so `POST /conversations/direct` is idempotent.
 - **Messages** use a growing numeric id for ordering. `clientId` is unique per sender, so retrying a send returns the stored copy.
 - **Read receipts** are a read pointer per member (`message_reads`). A message is `seen` once another member's pointer passes it.
 - **Calls**: the server relays `call.*` frames between the members of the conversation and records
   `call_logs` (offer, answer, end). `GET /calls` derives incoming / outgoing / missed for the requesting user.
+- **Group calls** (`GroupCalls.kt`): the server keeps who is in each running call in memory and passes signals between two
+  participants; the phones send media directly to each other. A media server (SFU) would allow bigger groups, but it is one more
+  service to run and pay for, and 6 people are enough for this app. `call_participants` stores who joined or declined for the
+  history. The list is not shared between server instances, so run one instance.
 - **Non-members** get 404 for a conversation, so ids cannot be probed.
 
 ### Additions to contract v0

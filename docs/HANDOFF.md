@@ -112,17 +112,18 @@ Member 1 implements this and Member 2 consumes it. Change it only through a PR t
 
 | Method | Path | Body / query | Response |
 |---|---|---|---|
-| POST | `/auth/signup` | `{name, phone, password}` | `{accessToken, refreshToken, user}` |
+| POST | `/auth/signup` | `{name, phone, password, username?}` | `{accessToken, refreshToken, user}` |
 | POST | `/auth/signin` | `{phone, password}` | `{accessToken, refreshToken, user}` |
 | POST | `/auth/refresh` | `{refreshToken}` | `{accessToken, refreshToken}` |
 | GET | `/me` | none | `User` |
-| PATCH | `/me` | `{name?, bio?}` | `User` |
-| GET | `/users/lookup` | `?phone=+84...` | `User`, or 404 |
+| PATCH | `/me` | `{name?, bio?, username?}` | `User` |
+| GET | `/users/lookup` | `?phone=+84...` or `?username=minhanh` | `User`, or 404 |
 | GET | `/contacts` | none | `[User]` |
-| POST | `/contacts` | `{userId}` | 204 |
+| POST | `/contacts` | `{userId, phone?}` | 204 |
 | GET | `/conversations` | none | `[Conversation]` |
-| POST | `/conversations/direct` | `{userId}` | `Conversation` (existing or new) |
+| POST | `/conversations/direct` | `{userId, phone?}` | `Conversation` (existing or new) |
 | POST | `/conversations/group` | `{title, memberIds}` | `Conversation` |
+| POST | `/conversations/{id}/members` | `{memberIds}` | `Conversation` with the new members |
 | GET | `/conversations/{id}/messages` | `?before=<millis>&limit=50` | `[Message]`, newest last |
 | POST | `/conversations/{id}/messages` | `{clientId, body}` | `Message` |
 | POST | `/conversations/{id}/read` | `{upToMessageId}` | 204 |
@@ -131,7 +132,11 @@ Member 1 implements this and Member 2 consumes it. Change it only through a PR t
 
 Shapes mirror `android/.../data/Models.kt`:
 
-- **User:** `{id, name, phone, bio, avatarUrl?, online}`
+- **User:** `{id, name, username, phone, bio, avatarUrl?, online}`
+  - `username` is unique: 3 to 20 characters, lowercase `a-z`, digits and `_`, starting with a letter. Clients may send
+    it with a leading `@` or in upper case. Signing up without one creates one from the name. Errors: `invalid_username` (400), `username_taken` (409).
+  - `phone` is `""` unless it is the reader's own number or one they already know. Someone found by username stays
+    without a number. After finding someone by phone, send that number as `phone` with `/contacts` or `/conversations/direct` to keep seeing it.
 - **Conversation:** `{id, isGroup, title, memberIds, pinned, unread, lastMessage?}`
 - **Message:** `{id, clientId, conversationId, senderId, sentAt, status, body}`
 - **Message body:** one of these:
@@ -139,6 +144,8 @@ Shapes mirror `android/.../data/Models.kt`:
   - `{type: "photo", url, width, height, caption}`
   - `{type: "file", url, fileName, sizeBytes}`
   - `{type: "voice", url, seconds}`
+- Any member can add people to a group. New members see the whole history, but only messages sent after they joined
+  count as unread. Errors: `not_a_group` (400), `member_not_found` (404).
 - `clientId` is generated on the device so an optimistic message can be matched with the server copy.
 
 **WebSocket `/ws?token=<accessToken>`:** each frame is `{type, data}`.
@@ -147,11 +154,33 @@ Shapes mirror `android/.../data/Models.kt`:
 |---|---|---|
 | server to client | `message.new` | `Message` |
 | server to client | `message.status` | `{messageId, conversationId, status}` |
+| server to client | `conversation.updated` | `Conversation`: a group was created or got new members |
 | both | `typing` | `{conversationId, userId}` |
 | client to server | `read` | `{conversationId, upToMessageId}` |
 | both | `call.offer` / `call.answer` | `{callId, conversationId, video, sdp}` |
 | both | `call.ice` | `{callId, candidate}` |
 | both | `call.end` | `{callId, reason}` |
+
+**Group calls.** Every phone connects to every other one (a mesh), so a call holds at most 6 people. The server keeps the
+list of who is in the call. `call.offer`, `call.answer` and `call.ice` are the same frames as above plus `toUserId`, and
+reach only that participant, with `fromUserId` filled in by the server.
+
+| Direction | `type` | `data` |
+|---|---|---|
+| client to server | `call.join` | `{callId, conversationId, video, rejoin}`: start the group's call, or join the one that is running |
+| client to server | `call.leave` / `call.decline` | `{callId}` |
+| server to client | `call.ring` | `{callId, conversationId, video, fromUserId}`: sent to the other members when a call starts |
+| server to client | `call.participants` | `{callId, requestId, conversationId, video, userIds}`: the answer to `call.join` |
+| server to client | `call.joined` / `call.left` | `{callId, userId}` |
+| server to client | `call.end` | `{callId, reason}`: `hangup`, `cancelled`, `declined`, `full` or `ended` |
+
+1. The client joins with a new `callId`. If the group is already in a call, `call.participants` answers with the `callId` and
+   `video` of that call; `requestId` is the id the client sent.
+2. The newcomer sends an offer to everyone in `userIds`. The people already in the call only wait for it.
+3. `call.joined` also goes to the joiner's other phones: a ringing one stops, one that was in the call hands it over.
+4. After losing the connection, a phone has 15 seconds to send `call.join` again with `rejoin: true`. It then gets a fresh
+   list and offers to those it is not connected to. If the call is over by then, the answer is `call.end` with `ended`.
+5. The call ends when the last participant leaves, or when everyone has declined.
 
 ## Suggested order
 

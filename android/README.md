@@ -14,7 +14,7 @@ It runs against the Ktor back end in [`../backend`](../backend/README.md), or fu
 ```
 
 - The APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
-- Demo account: `0901 234 567` / `123456`. To demo "add a user by phone number", look up `0888 999 000`.
+- Demo account: `0901 234 567` / `123456`. To demo adding a friend, look up `0888 999 000` or the username `hongoctram`.
 
 ### Choosing the back end
 
@@ -75,13 +75,15 @@ The APK is about 55 MB because WebRTC ships native libraries for four CPU types.
 |---|---|
 | Direct and group chat | `ui/screens/ChatScreen.kt`, `ChatViewModel.kt`; realtime in `data/remote/RemoteChatRepository.kt` |
 | Search (diacritic-insensitive) | `InboxViewModel.kt` (`SearchText`) |
-| Add users by phone number | `data/PhoneNumbers.kt`, `ui/screens/PeopleScreens.kt`, server `GET /users/lookup` |
+| Add users by phone number or username | `data/PhoneNumbers.kt`, `data/Usernames.kt`, `ui/screens/PeopleScreens.kt`, server `GET /users/lookup` |
+| Add people to a group | `ui/screens/GroupMembersScreen.kt` (tap the group name in the chat) |
+| Emoji | `ui/components/EmojiPanel.kt`, on top of `androidx.emoji2:emoji2-emojipicker` |
 | Account management | Sign in and sign up (`AuthScreen.kt`), edit profile, sign out (`Tabs.kt`, `PeopleScreens.kt`); tokens in DataStore (`data/remote/TokenStore.kt`) |
 | Multiple languages | `res/values` (EN), `res/values-vi` (VI), switchable in-app via `components/Language.kt` |
 | Multimedia and files | Photo picker, camera, documents and voice notes (`media/Media.kt`), uploaded with presigned URLs, shown with Coil and played with ExoPlayer (`ChatScreen.kt`) |
 | Screen rotation | State lives in ViewModels. Screens wider than 720dp switch to a two-pane layout (`HomeScreen.kt`); calls and recordings survive rotation |
-| Creative feature: calls | 1-1 voice and video calls over WebRTC (`call/WebRtcCallEngine.kt`), signaling over the WebSocket, incoming call screen (`CallScreen.kt`, `CallViewModel.kt`, `call/CallManager.kt`) |
-| Unit tests | `app/src/test`: 43 tests for PhoneNumbers, both repositories (MockWebServer), mappers and the ViewModels, including calls |
+| Creative feature: calls | 1-1 and group voice and video calls over WebRTC (`call/WebRtcCallEngine.kt`), front and back camera, signaling over the WebSocket, incoming call screen (`CallScreen.kt`, `CallViewModel.kt`, `GroupCallViewModel.kt`, `call/CallManager.kt`) |
+| Unit tests | `app/src/test`: 95 tests for PhoneNumbers, both repositories (MockWebServer), mappers and the ViewModels, including calls |
 
 ## Architecture
 
@@ -89,13 +91,19 @@ The APK is about 55 MB because WebRTC ships native libraries for four CPU types.
   - Each screen has a ViewModel that exposes state as `StateFlow`.
 - **Data:** the `ChatRepository` interface, with two implementations chosen in `NookApplication`:
   - `FakeChatRepository`: in-memory demo data.
-  - `RemoteChatRepository`: Retrofit for REST, an OkHttp WebSocket for pushed events (`message.new`, `message.status`, `typing`, `presence`, `call.*`).
+  - `RemoteChatRepository`: Retrofit for REST, an OkHttp WebSocket for pushed events (`message.new`, `message.status`, `conversation.updated`, `typing`, `presence`, `call.*`).
     Sends are optimistic: a message appears at once and is replaced by the server copy, matched on `clientId`.
     A 401 triggers one token refresh (`TokenAuthenticator`), and the socket reconnects with backoff and catches up.
+- **Starting up:** `ChatRepository.sessionReady` turns true once the stored session has been read. Until then `NookRoot` shows an
+  empty screen in the app's color, then goes straight to the inbox or to the welcome page. The profile is stored next to the
+  tokens, so this does not wait for the network.
 - **Media:** `AttachmentSource` reads picked files (photos are resized to 1600 px and EXIF-rotated) and records voice notes with `MediaRecorder`.
   `VoicePlayer` is one shared ExoPlayer.
 - **Calls:** `CallManager` watches signaling app-wide (incoming calls, "busy", early ICE candidates).
-  `CallViewModel` drives one call through a `CallEngine`; `WebRtcCallEngine` uses `stream-webrtc-android` with Google's public STUN server.
+  `CallViewModel` drives a 1-1 call through a `CallEngine`; `WebRtcCallEngine` uses `stream-webrtc-android` with the STUN and TURN servers from the back end.
+  `GroupCallViewModel` drives a group call: up to 6 people, each phone connected to every other one. The back end says who is in the call,
+  the newcomer sends the offers, and a lost connection is offered again, by the smaller user id first. Each person gets their own copy of our
+  video, so it is smaller than in a 1-1 call (480x360, 350 kbit/s).
 - **Navigation:** the screen stack lives in `AppViewModel`.
   - The open chat is separate state (`openChatId`), so the same state renders as either a single-pane or a two-pane layout.
 - **Font:** Be Vietnam Pro (SIL OFL), downloaded from github.com/google/fonts. It fully supports Vietnamese diacritics.
@@ -107,7 +115,8 @@ LDPlayer works through its bundled `adb.exe` (or the SDK's `adb`). Notes from th
 - `adb reverse` works, so the app can use `http://localhost:8080`.
 - Before Android 13 the app uses the regular content picker for photos: the Photo Picker backport needs a Google Play services update that stalls on LDPlayer.
 - LDPlayer ignores `settings put system user_rotation`. To test landscape, run `adb shell wm size 1080x1920` and undo it with `adb shell wm size reset`.
-- To test calls with a single emulator, use `backend/tools/callpeer.py`: a headless second phone that signs in as another demo user and answers or places a real WebRTC call (see `backend/README.md`).
+- The camera of LDPlayer is the webcam of the computer: a video call really turns it on.
+- To test calls with a single emulator, use `backend/tools/callpeer.py`: a headless second phone that signs in as another demo user and answers or places a real WebRTC call. Several of them fill a group call (see `backend/README.md`).
 
 Screenshots of every feature, in both languages and both orientations, are in [`docs/screenshots`](../docs/screenshots/README.md).
 
@@ -117,6 +126,7 @@ As required by the assignment, the team discloses the following:
 
 - All UI code in this directory (design system, screens, `FakeChatRepository`, unit tests) was written with help from the AI assistant **Claude (Anthropic)** during a working session on 2026-11-10.
 - The remote data layer (`data/remote`), media (`media/`), calls (`call/`, `CallViewModel.kt`), the back end (`../backend`), the CI workflow and the related tests were written with help from **Claude (Anthropic)** during a working session on 2026-11-11.
+- Usernames, adding people to a group, group calls, the emoji panel, switching the camera and the fixed start screen, with their server side and tests, were written with help from **Claude (Anthropic)** during working sessions up to 2026-12-22.
 - Whoever merges each part must understand it and be able to explain it during the oral defense. The team fills in the table below when assigning work:
 
 | Part | Member responsible for explaining it |
