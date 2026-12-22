@@ -235,6 +235,16 @@ class GroupCallViewModelTest {
     }
 
     @Test
+    fun `the call is handed over when we join from another phone`() = runTest(dispatcher) {
+        val s = Setup(this).signIn()
+        val (vm, callId) = s.call(others = arrayOf("ann"))
+        s.engine!!.listener.onConnected("ann")
+        s.repo.incoming.emit(CallSignal.Joined(callId, s.me))
+        assertEquals(CallPhase.Ended, vm.state.value.phase)
+        assertTrue("Leaving would throw the other phone out too", s.repo.sent.none { it is CallSignal.Leave })
+    }
+
+    @Test
     fun `the notification stops ringing on its own and a busy phone does not ring`() = runTest(dispatcher) {
         val s = Setup(this).signIn()
         s.repo.incoming.emit(CallSignal.Ring("k1", GROUP, false, "ann"))

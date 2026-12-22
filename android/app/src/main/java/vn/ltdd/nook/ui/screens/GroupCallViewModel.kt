@@ -109,8 +109,8 @@ class GroupCallViewModel(
                     // They will send us an offer. If it gets lost, we send one.
                     if (participant(signal.userId)?.connected != true) repair(signal.userId, OFFER_TIMEOUT_MS)
                 }
-                // Answered on another phone of ours.
-                phase == CallPhase.Incoming -> finish(notify = false)
+                // Another phone of ours answered, or took over the call. This phone never hears of its own join.
+                else -> finish(notify = false)
             }
             is CallSignal.Left -> remove(signal.userId)
             is CallSignal.End -> finish(notify = false, full = signal.reason == "full")

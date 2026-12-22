@@ -7,6 +7,8 @@ import io.ktor.client.plugins.websocket.webSocket
 import io.ktor.client.request.get
 import io.ktor.client.request.post
 import io.ktor.http.HttpStatusCode
+import io.ktor.websocket.Frame as WsFrame
+import io.ktor.websocket.readText
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import java.util.UUID
@@ -94,8 +96,6 @@ class GroupTest {
 
             wsB.join("k1", team.group)
             assertEquals(listOf(a.user.id), wsB.participants().userIds)
-            // First their own join, then B's.
-            assertEquals(a.user.id, wsA.next("call.joined").data(CallMemberEvent.serializer()).userId)
             assertEquals(b.user.id, wsA.next("call.joined").data(CallMemberEvent.serializer()).userId)
 
             // B offers to A only. C is not in the call yet, so nothing can be sent to C.
@@ -124,6 +124,35 @@ class GroupTest {
             assertEquals("hangup", wsA.next("call.end").data(CallEndEvent.serializer()).reason)
         }
         assertEquals(listOf("outgoing", "incoming", "incoming"), listOf(a, b, c).map { client.calls(it).single().direction })
+    }
+
+    @Test
+    fun `joining from a second phone tells the first one but not the phone that joined`() = apiTest { client ->
+        val team = client.team()
+        client.connected(team.a, team.b) { (wsA, phone) ->
+            client.webSocket("/ws?token=${team.b.token}") {
+                val tablet = this
+                // Seeing this arrive proves the second socket is registered.
+                tablet.emit("typing", TypingEvent.serializer(), TypingEvent(team.group.id))
+                wsA.next("typing")
+
+                wsA.join("k1", team.group)
+                phone.next("call.ring")
+                phone.join("k1", team.group)
+                phone.participants()
+                assertEquals(team.b.user.id, tablet.next("call.joined").data(CallMemberEvent.serializer()).userId)
+
+                tablet.join("k1", team.group)
+                assertEquals(listOf(team.a.user.id), tablet.participants().userIds)
+                // The phone did not hear of its own join, so this one is the tablet's.
+                assertEquals(team.b.user.id, phone.next("call.joined").data(CallMemberEvent.serializer()).userId)
+                repeat(2) { assertEquals(team.b.user.id, wsA.next("call.joined").data(CallMemberEvent.serializer()).userId) }
+
+                phone.emit("typing", TypingEvent.serializer(), TypingEvent(team.group.id))
+                wsA.next("typing")
+                assertNull(generateSequence { phone.incoming.tryReceive().getOrNull() as? WsFrame.Text }.firstOrNull { "call.joined" in it.readText() })
+            }
+        }
     }
 
     @Test

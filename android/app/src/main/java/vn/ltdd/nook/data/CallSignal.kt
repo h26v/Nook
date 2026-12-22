@@ -57,7 +57,7 @@ sealed interface CallSignal {
         val userIds: List<String>,
     ) : CallSignal
 
-    /** Also sent for ourselves, so our other phones stop ringing. */
+    /** Our own id means that another phone of ours joined: this one stops ringing, or hands the call over. */
     data class Joined(override val callId: String, val userId: String) : CallSignal
     data class Left(override val callId: String, val userId: String) : CallSignal
 

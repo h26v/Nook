@@ -89,7 +89,7 @@ fun Application.module(config: AppConfig, db: Db = Db(config.database), closeDb:
             if (hub.join(userId, this)) realtime.presenceChanged(userId, true)
             try {
                 for (frame in incoming) {
-                    if (frame is Frame.Text) realtime.handle(userId, frame.readText())
+                    if (frame is Frame.Text) realtime.handle(userId, frame.readText(), this)
                 }
             } finally {
                 if (hub.leave(userId, this)) {

@@ -632,7 +632,11 @@ class RemoteChatRepository(
                 if (activeJoin?.callId == it.requestId) activeJoin = CallJoinEvent(it.callId, it.conversationId, it.video, rejoin = true)
                 _callSignals.emit(CallSignal.Participants(it.callId, it.requestId, it.conversationId, it.video, it.userIds))
             }
-            "call.joined" -> decode(CallMemberEvent.serializer()).let { _callSignals.emit(CallSignal.Joined(it.callId, it.userId)) }
+            "call.joined" -> decode(CallMemberEvent.serializer()).let {
+                // Another phone of ours is in the call now.
+                if (it.userId == _currentUser.value?.id && activeJoin?.callId == it.callId) activeJoin = null
+                _callSignals.emit(CallSignal.Joined(it.callId, it.userId))
+            }
             "call.left" -> decode(CallMemberEvent.serializer()).let { _callSignals.emit(CallSignal.Left(it.callId, it.userId)) }
         }
     }

@@ -30,10 +30,11 @@ class Hub {
         return set.isEmpty()
     }
 
-    suspend fun <T> send(userIds: Collection<UUID>, type: String, serializer: KSerializer<T>, data: T) {
+    /** @param except a session to leave out, e.g. the phone that caused the event. */
+    suspend fun <T> send(userIds: Collection<UUID>, type: String, serializer: KSerializer<T>, data: T, except: WebSocketSession? = null) {
         val text = NookJson.encodeToString(Frame.serializer(), Frame(type, NookJson.encodeToJsonElement(serializer, data)))
         for (id in userIds) {
-            sessions[id]?.forEach { session -> runCatching { session.send(WsFrame.Text(text)) } }
+            sessions[id]?.filter { it !== except }?.forEach { session -> runCatching { session.send(WsFrame.Text(text)) } }
         }
     }
 }
@@ -70,7 +71,7 @@ class Realtime(private val service: ChatService, val hub: Hub, private val group
     }
 
     /** Processes one client frame. Bad frames are logged and ignored so one mistake does not drop the socket. */
-    suspend fun handle(userId: UUID, text: String) {
+    suspend fun handle(userId: UUID, text: String, session: WebSocketSession) {
         try {
             val frame = NookJson.decodeFromString(Frame.serializer(), text)
             when (frame.type) {
@@ -116,7 +117,7 @@ class Realtime(private val service: ChatService, val hub: Hub, private val group
                     service.endCall(e.callId, e.reason)
                     hub.send(others, "call.end", CallEndEvent.serializer(), e.copy(fromUserId = userId.toString()))
                 }
-                "call.join" -> joinCall(userId, frame.decode(CallJoinEvent.serializer()))
+                "call.join" -> joinCall(userId, frame.decode(CallJoinEvent.serializer()), session)
                 "call.leave" -> leaveCall(frame.decode(CallMemberEvent.serializer()).callId, userId)
                 "call.decline" -> declineCall(frame.decode(CallMemberEvent.serializer()).callId, userId)
                 else -> log.debug("Ignoring unknown frame type {}", frame.type)
@@ -130,7 +131,7 @@ class Realtime(private val service: ChatService, val hub: Hub, private val group
 
     // ---------------------------------------------------------------- group calls
 
-    private suspend fun joinCall(userId: UUID, e: CallJoinEvent) {
+    private suspend fun joinCall(userId: UUID, e: CallJoinEvent, session: WebSocketSession) {
         val conv = UUID.fromString(e.conversationId)
         val others = othersIn(conv, userId) ?: return
         if (!service.isGroup(conv)) return
@@ -148,8 +149,8 @@ class Realtime(private val service: ChatService, val hub: Hub, private val group
         // The newcomer sends an offer to everyone on this list; the people already there wait for it.
         val present = CallParticipantsEvent(call.callId, e.callId, e.conversationId, call.video, call.others.map(UUID::toString))
         hub.send(listOf(userId), "call.participants", CallParticipantsEvent.serializer(), present)
-        // The joiner is told too, so their other phones stop ringing.
-        hub.send(call.others + userId, "call.joined", CallMemberEvent.serializer(), CallMemberEvent(call.callId, userId.toString()))
+        // The joiner's other phones are told too: one that rings stops, and one that was in the call hands it over.
+        hub.send(call.others + userId, "call.joined", CallMemberEvent.serializer(), CallMemberEvent(call.callId, userId.toString()), except = session)
         if (call.created && !e.rejoin) {
             hub.send(others, "call.ring", CallRingEvent.serializer(), CallRingEvent(call.callId, e.conversationId, call.video, userId.toString()))
         }
