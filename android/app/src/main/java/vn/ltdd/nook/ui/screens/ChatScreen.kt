@@ -192,7 +192,8 @@ fun ChatScreen(
     var trayOpen by rememberSaveable { mutableStateOf(false) }
 
     // The view model keeps the text; the cursor lives here, because an emoji goes in where the cursor is.
-    var input by rememberSaveable(viewModel.conversationId, stateSaver = TextFieldValue.Saver) {
+    // Not saveable: one- and two-pane layouts would each bring back their own, older text after a rotation.
+    var input by remember(viewModel) {
         mutableStateOf(TextFieldValue(draft, TextRange(draft.length)))
     }
     fun onInput(value: TextFieldValue) {
@@ -200,8 +201,6 @@ fun ChatScreen(
         input = value
         if (changed) viewModel.onDraft(value.text)
     }
-    // Restored after the system killed the app in the background.
-    LaunchedEffect(viewModel) { if (input.text != viewModel.draft.value) viewModel.onDraft(input.text) }
 
     // The emoji panel takes the keyboard's place: opening one closes the other.
     var emojiOpen by rememberSaveable { mutableStateOf(false) }
