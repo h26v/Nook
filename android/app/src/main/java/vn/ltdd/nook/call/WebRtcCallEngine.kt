@@ -34,11 +34,20 @@ import org.webrtc.VideoTrack
 import org.webrtc.audio.JavaAudioDeviceModule
 import vn.ltdd.nook.data.CallSignal
 import vn.ltdd.nook.data.IceServer
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executor
+import java.util.concurrent.Executors
 
 /** Process-wide WebRTC objects: initialized once, shared by every call. */
 object WebRtc {
     @Volatile private var factory: PeerConnectionFactory? = null
     val egl: EglBase by lazy { EglBase.create() }
+
+    /**
+     * Runs what waits for the phone's audio and camera services (closing connections, freeing media, the audio mode,
+     * mute and camera off), one at a time and in order. On the main thread a slow or stuck service would freeze the app.
+     */
+    val background: Executor = Executors.newSingleThreadExecutor { task -> Thread(task, "nook-call").apply { isDaemon = true } }
 
     fun factory(context: Context): PeerConnectionFactory = factory ?: synchronized(this) {
         factory ?: run {
@@ -60,7 +69,8 @@ object WebRtc {
  * NAT traversal uses the STUN/TURN servers from the back end (`GET /calls/ice-servers`); without them it falls back
  * to Google's public STUN server, which only works when the phones can reach each other directly.
  *
- * All state is confined to the main thread; WebRTC's own callbacks are posted to it.
+ * All state is confined to the main thread; WebRTC's own callbacks are posted to it. What waits for the
+ * audio and camera services runs on [WebRtc.background]; nothing on the main thread uses an object once it is closed.
  * ICE progress is logged under the `NookCall` tag (`adb logcat -s NookCall`).
  */
 class WebRtcCallEngine(context: Context, private val listener: CallEngineListener) : CallEngine {
@@ -91,8 +101,11 @@ class WebRtcCallEngine(context: Context, private val listener: CallEngineListene
     private var frontCamera = true
     private var switchingCamera = false
 
-    /** Views on screen and whose video each one shows (null: ours). */
-    private val renderers = mutableMapOf<SurfaceViewRenderer, String?>()
+    /**
+     * Views on screen and whose video each one shows ([OURS] or a peer id). Frames are handed out from here on WebRTC's
+     * threads: adding a view to the track itself would make the main thread wait for the audio thread.
+     */
+    private val renderers = ConcurrentHashMap<SurfaceViewRenderer, String>()
     private var released = false
 
     override fun open(callId: String, conversationId: String, video: Boolean, camera: Boolean, iceServers: List<IceServer>, group: Boolean) {
@@ -100,7 +113,7 @@ class WebRtcCallEngine(context: Context, private val listener: CallEngineListene
         this.conversationId = conversationId
         this.withVideo = video
         this.group = group
-        audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+        WebRtc.background.execute { audioManager.mode = AudioManager.MODE_IN_COMMUNICATION }
         setSpeaker(video)
 
         val servers = iceServers.ifEmpty { listOf(IceServer(listOf(STUN))) }
@@ -159,7 +172,7 @@ class WebRtcCallEngine(context: Context, private val listener: CallEngineListene
             capture(cap)
             val track = factory.createVideoTrack("video0", source)
             localVideo = track
-            renderers.filterValues { it == null }.keys.forEach { track.addSink(it) }
+            track.addSink { show(OURS, it) }
         }.onFailure { Log.w(TAG, "camera: ${it.message}") }
     }
 
@@ -183,7 +196,7 @@ class WebRtcCallEngine(context: Context, private val listener: CallEngineListene
             override fun onCameraSwitchDone(isFrontCamera: Boolean) = post {
                 switchingCamera = false
                 frontCamera = isFrontCamera
-                renderers.filterValues { it == null }.keys.forEach { it.setMirror(isFrontCamera) }
+                renderers.filterValues { it == OURS }.keys.forEach { it.setMirror(isFrontCamera) }
             }
 
             override fun onCameraSwitchError(error: String?) = post {
@@ -194,19 +207,23 @@ class WebRtcCallEngine(context: Context, private val listener: CallEngineListene
     }
 
     override fun setMuted(muted: Boolean) {
-        audioTrack?.setEnabled(!muted)
+        val track = audioTrack ?: return
+        WebRtc.background.execute { track.setEnabled(!muted) }
     }
 
     @Suppress("DEPRECATION")
     override fun setSpeaker(on: Boolean) {
-        audioManager.isSpeakerphoneOn = on
+        WebRtc.background.execute { audioManager.isSpeakerphoneOn = on }
     }
 
     override fun setCameraEnabled(enabled: Boolean) {
         val cap = capturer
         if (cap != null) {
-            localVideo?.setEnabled(enabled)
-            runCatching { if (enabled) capture(cap) else cap.stopCapture() }
+            val track = localVideo
+            WebRtc.background.execute {
+                track?.setEnabled(enabled)
+                runCatching { if (enabled) capture(cap) else cap.stopCapture() }
+            }
         } else if (enabled && withVideo && !released) {
             startCamera()
             peers.values.forEach { it.sendOurVideo() }
@@ -224,21 +241,18 @@ class WebRtcCallEngine(context: Context, private val listener: CallEngineListene
             view.setEnableHardwareScaler(true)
             // Our own picture floats above the other person's in a 1-1 call.
             if (local) view.setZOrderMediaOverlay(true)
-            renderers[view] = peerId
-            trackOf(peerId)?.addSink(view)
+            renderers[view] = peerId ?: OURS
             return view
         }
 
         override fun releaseView(view: View) {
             val renderer = view as? SurfaceViewRenderer ?: return
-            if (renderer !in renderers) return
-            val peerId = renderers.remove(renderer)
-            runCatching { trackOf(peerId)?.removeSink(renderer) }
-            renderer.release()
+            if (renderers.remove(renderer) != null) renderer.release()
         }
     }
 
-    private fun trackOf(peerId: String?): VideoTrack? = if (peerId == null) localVideo else peers[peerId]?.remoteVideo
+    /** Called on a WebRTC thread for every frame. A view that was just released drops it. */
+    private fun show(whose: String, frame: VideoFrame) = renderers.forEach { (view, shown) -> if (shown == whose) view.onFrame(frame) }
 
     /** Someone who turns their camera off just stops sending; the last picture must not stay frozen on screen. */
     private val watchVideo = object : Runnable {
@@ -253,20 +267,30 @@ class WebRtcCallEngine(context: Context, private val listener: CallEngineListene
         if (released) return
         released = true
         main.removeCallbacks(watchVideo)
-        renderers.keys.toList().forEach { video.releaseView(it) }
-        runCatching { capturer?.stopCapture() }
-        capturer?.dispose()
-        textureHelper?.dispose()
+        renderers.keys.forEach { it.release() }
+        renderers.clear()
+        val camera = capturer
+        val helper = textureHelper
+        val media = listOf(localVideo, audioTrack)
+        val sources = listOf(videoSource, audioSource)
+        WebRtc.background.execute {
+            runCatching { camera?.stopCapture() }
+            camera?.dispose()
+            helper?.dispose()
+        }
         peers.values.forEach { it.close() }
         peers.clear()
-        localVideo?.dispose()
-        videoSource?.dispose()
-        audioTrack?.dispose()
-        audioSource?.dispose()
+        WebRtc.background.execute {
+            media.forEach { it?.dispose() }
+            sources.forEach { it?.dispose() }
+        }
         capturer = null
+        textureHelper = null
         localVideo = null
+        videoSource = null
         audioTrack = null
-        audioManager.mode = AudioManager.MODE_NORMAL
+        audioSource = null
+        WebRtc.background.execute { audioManager.mode = AudioManager.MODE_NORMAL }
         setSpeaker(false)
     }
 
@@ -289,8 +313,6 @@ class WebRtcCallEngine(context: Context, private val listener: CallEngineListene
         private var showingVideo = false
 
         @Volatile private var lastFrameAt = 0L
-        var remoteVideo: VideoTrack? = null
-            private set
 
         private val connection: PeerConnection? = factory.createPeerConnection(rtcConfig, this)
 
@@ -367,16 +389,13 @@ class WebRtcCallEngine(context: Context, private val listener: CallEngineListene
             val first = lastFrameAt == 0L
             lastFrameAt = SystemClock.elapsedRealtime()
             if (first) onMain { checkVideo() }
+            show(id, frame)
         }
 
         fun close() {
             closed = true
-            remoteVideo?.let { track ->
-                runCatching { track.removeSink(this) }
-                renderers.filterValues { it == id }.keys.forEach { runCatching { track.removeSink(it) } }
-            }
-            remoteVideo = null
-            connection?.dispose()
+            // Also disposes the other person's track.
+            WebRtc.background.execute { connection?.dispose() }
         }
 
         private fun onMain(block: () -> Unit) = post { if (!closed) block() }
@@ -402,11 +421,7 @@ class WebRtcCallEngine(context: Context, private val listener: CallEngineListene
 
         override fun onTrack(transceiver: RtpTransceiver) {
             val track = transceiver.receiver.track() as? VideoTrack ?: return
-            onMain {
-                remoteVideo = track
-                track.addSink(this)
-                renderers.filterValues { it == id }.keys.forEach { track.addSink(it) }
-            }
+            onMain { track.addSink(this) }
         }
 
         override fun onSignalingChange(state: PeerConnection.SignalingState) = Unit
@@ -441,6 +456,9 @@ class WebRtcCallEngine(context: Context, private val listener: CallEngineListene
         const val TAG = "NookCall"
         const val STUN = "stun:stun.l.google.com:19302"
         const val STREAM = "nook"
+
+        /** Our own picture. Never a peer id: those are user ids, or [CallEngine.ONLY_PEER], which is empty. */
+        const val OURS = "ours"
         const val GROUP_VIDEO_BPS = 350_000
         const val VIDEO_CHECK_MS = 1_000L
         const val VIDEO_LOST_MS = 3_000L
