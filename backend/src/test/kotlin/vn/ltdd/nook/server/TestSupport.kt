@@ -16,6 +16,7 @@ import io.ktor.server.testing.testApplication
 import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 import org.testcontainers.postgresql.PostgreSQLContainer
 import java.nio.file.Files
+import kotlin.time.Duration.Companion.milliseconds
 
 /** One PostgreSQL container for the whole test run; tables are emptied before each test. */
 object TestDb {
@@ -25,7 +26,6 @@ object TestDb {
 
     val db: Db by lazy { Db(DatabaseConfig(container.jdbcUrl, container.username, container.password)) }
 
-    suspend fun reset() = db.query {
     /** An extra, empty database without any tables, for testing migrations. */
     fun emptyDatabase(name: String): DatabaseConfig {
         container.createConnection("").use { c ->
@@ -37,8 +37,9 @@ object TestDb {
         return DatabaseConfig(container.jdbcUrl.replace("/${container.databaseName}", "/$name"), container.username, container.password)
     }
 
+    suspend fun reset() = db.query {
         TransactionManager.current().exec(
-            "TRUNCATE call_logs, message_reads, messages, conversation_members, conversations, contacts, users RESTART IDENTITY CASCADE",
+            "TRUNCATE call_participants, call_logs, message_reads, messages, conversation_members, conversations, contacts, users RESTART IDENTITY CASCADE",
         )
     }
 }
@@ -62,7 +63,7 @@ fun apiTest(config: AppConfig = testConfig(), block: suspend ApplicationTestBuil
 
 private suspend fun ApplicationTestBuilder.runApiTest(config: AppConfig, block: suspend ApplicationTestBuilder.(HttpClient) -> Unit) {
     TestDb.reset()
-    application { module(config, TestDb.db, closeDb = false) }
+    application { module(config, TestDb.db, closeDb = false, callGrace = 200.milliseconds) }
     val client = createClient {
         install(ContentNegotiation) { json(NookJson) }
         install(WebSockets)

@@ -25,8 +25,11 @@ import io.ktor.websocket.CloseReason
 import io.ktor.websocket.Frame
 import io.ktor.websocket.close
 import io.ktor.websocket.readText
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.slf4j.event.Level
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
 
 fun main() {
@@ -38,8 +41,9 @@ fun main() {
  * Wires plugins, services and routes. Tests call this with a Testcontainers database.
  * @param db created here by default; tests pass a shared one so they can clean tables between runs.
  * @param closeDb whether stopping the server closes [db] (tests keep their shared pool open).
+ * @param callGrace how long someone in a group call may lose the connection (e.g. Wi-Fi to 4G) before they count as gone.
  */
-fun Application.module(config: AppConfig, db: Db = Db(config.database), closeDb: Boolean = true) {
+fun Application.module(config: AppConfig, db: Db = Db(config.database), closeDb: Boolean = true, callGrace: Duration = 15.seconds) {
     val hub = Hub()
     val service = ChatService(db, hub::isOnline)
     val realtime = Realtime(service, hub)
@@ -88,7 +92,13 @@ fun Application.module(config: AppConfig, db: Db = Db(config.database), closeDb:
                     if (frame is Frame.Text) realtime.handle(userId, frame.readText())
                 }
             } finally {
-                if (hub.leave(userId, this)) realtime.presenceChanged(userId, false)
+                if (hub.leave(userId, this)) {
+                    realtime.presenceChanged(userId, false)
+                    this@module.launch {
+                        delay(callGrace)
+                        if (!hub.isOnline(userId)) realtime.leaveAllCalls(userId)
+                    }
+                }
             }
         }
     }

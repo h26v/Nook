@@ -40,9 +40,10 @@ class Hub {
 
 /**
  * Handles frames sent by clients over `/ws` and pushes events to the other members.
- * Call signaling (`call.*`) is relayed as-is; the server only records the call for the call history.
+ * One-to-one call signaling is relayed as-is; the server only records the call for the call history.
+ * For group calls the server also keeps the list of participants ([GroupCalls]).
  */
-class Realtime(private val service: ChatService, val hub: Hub) {
+class Realtime(private val service: ChatService, val hub: Hub, private val groupCalls: GroupCalls = GroupCalls()) {
     private val log = LoggerFactory.getLogger(Realtime::class.java)
 
     suspend fun messageCreated(message: MessageDto) {
@@ -50,7 +51,6 @@ class Realtime(private val service: ChatService, val hub: Hub) {
         hub.send(members, "message.new", MessageDto.serializer(), message)
     }
 
-    suspend fun messagesSeen(seen: List<MessageDto>) {
     /** A group was created or got new members. Every member gets their own view of it (unread, pinned). */
     suspend fun conversationUpdated(conversationId: UUID) {
         for (member in service.memberIds(conversationId)) {
@@ -58,6 +58,7 @@ class Realtime(private val service: ChatService, val hub: Hub) {
         }
     }
 
+    suspend fun messagesSeen(seen: List<MessageDto>) {
         for (m in seen) {
             hub.send(listOf(UUID.fromString(m.senderId)), "message.status", StatusEvent.serializer(), StatusEvent(m.id, m.conversationId, "seen"))
         }
@@ -85,28 +86,39 @@ class Realtime(private val service: ChatService, val hub: Hub) {
                 }
                 "call.offer" -> {
                     val e = frame.decode(CallOfferEvent.serializer())
+                    if (e.toUserId.isNotEmpty()) return toParticipant(e.callId, userId, e.toUserId, frame.type, CallOfferEvent.serializer(), e.copy(fromUserId = userId.toString()))
                     val conv = UUID.fromString(e.conversationId)
                     val others = othersIn(conv, userId) ?: return
+                    // One offer cannot be answered by several phones: groups use call.join.
+                    if (service.isGroup(conv)) return
                     service.startCall(e.callId, conv, userId, e.video)
                     hub.send(others, "call.offer", CallOfferEvent.serializer(), e.copy(fromUserId = userId.toString()))
                 }
                 "call.answer" -> {
                     val e = frame.decode(CallOfferEvent.serializer())
+                    if (e.toUserId.isNotEmpty()) return toParticipant(e.callId, userId, e.toUserId, frame.type, CallOfferEvent.serializer(), e.copy(fromUserId = userId.toString()))
                     val others = callPeers(e.callId, userId) ?: return
                     service.answerCall(e.callId)
                     hub.send(others, "call.answer", CallOfferEvent.serializer(), e.copy(fromUserId = userId.toString()))
                 }
                 "call.ice" -> {
                     val e = frame.decode(CallIceEvent.serializer())
+                    if (e.toUserId.isNotEmpty()) return toParticipant(e.callId, userId, e.toUserId, frame.type, CallIceEvent.serializer(), e.copy(fromUserId = userId.toString()))
                     val others = callPeers(e.callId, userId) ?: return
                     hub.send(others, "call.ice", CallIceEvent.serializer(), e.copy(fromUserId = userId.toString()))
                 }
                 "call.end" -> {
                     val e = frame.decode(CallEndEvent.serializer())
-                    val others = callPeers(e.callId, userId) ?: return
+                    val conv = service.callConversation(e.callId) ?: return
+                    val others = othersIn(conv, userId) ?: return
+                    // One member cannot end a group call for the others; they send call.leave or call.decline.
+                    if (service.isGroup(conv)) return
                     service.endCall(e.callId, e.reason)
                     hub.send(others, "call.end", CallEndEvent.serializer(), e.copy(fromUserId = userId.toString()))
                 }
+                "call.join" -> joinCall(userId, frame.decode(CallJoinEvent.serializer()))
+                "call.leave" -> leaveCall(frame.decode(CallMemberEvent.serializer()).callId, userId)
+                "call.decline" -> declineCall(frame.decode(CallMemberEvent.serializer()).callId, userId)
                 else -> log.debug("Ignoring unknown frame type {}", frame.type)
             }
         } catch (e: ApiException) {
@@ -114,6 +126,69 @@ class Realtime(private val service: ChatService, val hub: Hub) {
         } catch (e: Exception) {
             log.warn("Bad frame from {}: {}", userId, e.message)
         }
+    }
+
+    // ---------------------------------------------------------------- group calls
+
+    private suspend fun joinCall(userId: UUID, e: CallJoinEvent) {
+        val conv = UUID.fromString(e.conversationId)
+        val others = othersIn(conv, userId) ?: return
+        if (!service.isGroup(conv)) return
+        val call = when (val result = groupCalls.join(e.callId, conv, userId, e.video)) {
+            GroupCalls.JoinResult.Full -> return endFor(listOf(userId), e.callId, "full")
+            is GroupCalls.JoinResult.Joined -> result
+        }
+        if (call.created && !service.startGroupCall(call.callId, conv, userId, call.video)) {
+            groupCalls.discard(call.callId)
+            return endFor(listOf(userId), e.callId, "ended")
+        }
+        service.joinGroupCall(call.callId, userId)
+        if (call.others.isNotEmpty()) service.answerCall(call.callId)
+
+        // The newcomer sends an offer to everyone on this list; the people already there wait for it.
+        val present = CallParticipantsEvent(call.callId, e.conversationId, call.video, call.others.map(UUID::toString))
+        hub.send(listOf(userId), "call.participants", CallParticipantsEvent.serializer(), present)
+        // The joiner is told too, so their other phones stop ringing.
+        hub.send(call.others + userId, "call.joined", CallMemberEvent.serializer(), CallMemberEvent(call.callId, userId.toString()))
+        if (call.created && !e.rejoin) {
+            hub.send(others, "call.ring", CallRingEvent.serializer(), CallRingEvent(call.callId, e.conversationId, call.video, userId.toString()))
+        }
+    }
+
+    private suspend fun leaveCall(callId: String, userId: UUID) {
+        val left = groupCalls.leave(callId, userId) ?: return
+        service.leaveGroupCall(callId, userId)
+        hub.send(left.remaining, "call.left", CallMemberEvent.serializer(), CallMemberEvent(callId, userId.toString()))
+        if (left.ended) endGroupCall(left, if (left.answered) "hangup" else "cancelled")
+    }
+
+    private suspend fun declineCall(callId: String, userId: UUID) {
+        val conv = service.callConversation(callId) ?: return
+        val declined = groupCalls.decline(callId, userId, service.memberIds(conv)) ?: return
+        service.declineGroupCall(callId, userId)
+        // Stops the ringing on their other phones.
+        endFor(listOf(userId), callId, "declined")
+        if (declined.ended) {
+            declined.remaining.forEach { service.leaveGroupCall(callId, it) }
+            endGroupCall(declined, "declined")
+        }
+    }
+
+    /** Someone lost their connection for good: leave whatever call they were in. */
+    suspend fun leaveAllCalls(userId: UUID) = groupCalls.callsOf(userId).forEach { leaveCall(it, userId) }
+
+    private suspend fun endGroupCall(call: GroupCalls.LeaveResult, reason: String) {
+        service.endCall(call.callId, reason)
+        // Everyone, not just participants: phones that are still ringing must stop.
+        endFor(service.memberIds(call.conversationId), call.callId, reason)
+    }
+
+    private suspend fun endFor(userIds: List<UUID>, callId: String, reason: String) =
+        hub.send(userIds, "call.end", CallEndEvent.serializer(), CallEndEvent(callId, reason))
+
+    private suspend fun <T> toParticipant(callId: String, from: UUID, to: String, type: String, serializer: KSerializer<T>, data: T) {
+        val target = UUID.fromString(to)
+        if (groupCalls.areConnected(callId, from, target)) hub.send(listOf(target), type, serializer, data)
     }
 
     /** Other members of the conversation, or null if [userId] is not a member. */

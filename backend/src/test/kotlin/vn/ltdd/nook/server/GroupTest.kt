@@ -1,0 +1,200 @@
+package vn.ltdd.nook.server
+
+import io.ktor.client.HttpClient
+import io.ktor.client.call.body
+import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
+import io.ktor.client.plugins.websocket.webSocket
+import io.ktor.client.request.get
+import io.ktor.client.request.post
+import io.ktor.http.HttpStatusCode
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import java.util.UUID
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertIs
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/** Adding members to a group, and group calls. */
+class GroupTest {
+    private class Team(val a: Session, val b: Session, val c: Session, val group: ConversationDto)
+
+    private suspend fun HttpClient.team(): Team {
+        val a = signUp("A", "0901234567")
+        val b = signUp("B", "0912345678")
+        val c = signUp("C", "0987654321")
+        return Team(a, b, c, post("/conversations/group") { auth(a); json(GroupRequest("Team", listOf(b.user.id, c.user.id))) }.body())
+    }
+
+    private suspend fun DefaultClientWebSocketSession.join(callId: String, group: ConversationDto, video: Boolean = true, rejoin: Boolean = false) =
+        emit("call.join", CallJoinEvent.serializer(), CallJoinEvent(callId, group.id, video, rejoin))
+
+    private suspend fun DefaultClientWebSocketSession.participants() = next("call.participants").data(CallParticipantsEvent.serializer())
+
+    /** Opens a socket for each session, nested, so all stay connected while [block] runs. */
+    private suspend fun HttpClient.connected(vararg sessions: Session, block: suspend (List<DefaultClientWebSocketSession>) -> Unit) {
+        suspend fun open(i: Int, open: List<DefaultClientWebSocketSession>) {
+            if (i == sessions.size) return block(open)
+            webSocket("/ws?token=${sessions[i].token}") {
+                // Seeing the newcomer come online proves its socket is registered.
+                open.firstOrNull()?.next("presence")
+                open(i + 1, open + this)
+            }
+        }
+        open(0, emptyList())
+    }
+
+    private suspend fun HttpClient.calls(s: Session): List<CallLogDto> = get("/calls") { auth(s) }.body()
+
+    @Test
+    fun `any member can add people to a group`() = apiTest { client ->
+        val team = client.team()
+        val d = client.signUp("D", "0977001122")
+        client.post("/conversations/${team.group.id}/messages") { auth(team.a); json(SendMessageRequest("m1", MessageBodyDto.Text("before"))) }
+        delay(5)
+
+        client.webSocket("/ws?token=${d.token}") {
+            // B did not create the group. Adding someone who is already in it changes nothing.
+            val updated: ConversationDto = client.post("/conversations/${team.group.id}/members") { auth(team.b); json(AddMembersRequest(listOf(d.user.id, team.c.user.id))) }.body()
+            assertEquals(listOf(team.a, team.b, team.c, d).map { it.user.id }.toSet(), updated.memberIds.toSet())
+            assertEquals(4, updated.memberIds.size)
+            // The new member's app learns about the group at once.
+            assertEquals(team.group.id, next("conversation.updated").data(ConversationDto.serializer()).id)
+        }
+        // They can read the history, but old messages are not unread and are not marked as seen by joining.
+        val seenByD = client.get("/conversations") { auth(d) }.body<List<ConversationDto>>().single()
+        assertEquals(0, seenByD.unread)
+        assertEquals("sent", seenByD.lastMessage?.status)
+        assertEquals(1, client.get("/conversations/${team.group.id}/messages") { auth(d) }.body<List<MessageDto>>().size)
+        client.post("/conversations/${team.group.id}/messages") { auth(team.a); json(SendMessageRequest("m2", MessageBodyDto.Text("after"))) }
+        assertEquals(1, client.get("/conversations") { auth(d) }.body<List<ConversationDto>>().single().unread)
+    }
+
+    @Test
+    fun `adding members is refused for outsiders, direct chats and unknown users`() = apiTest { client ->
+        val team = client.team()
+        val d = client.signUp("D", "0977001122")
+        suspend fun add(conv: String, by: Session, who: String) = client.post("/conversations/$conv/members") { auth(by); json(AddMembersRequest(listOf(who))) }
+        assertEquals(HttpStatusCode.NotFound, add(team.group.id, d, d.user.id).status)
+        assertEquals("member_not_found", add(team.group.id, team.a, UUID.randomUUID().toString()).body<ErrorResponse>().error)
+        val direct: ConversationDto = client.post("/conversations/direct") { auth(team.a); json(DirectRequest(team.b.user.id)) }.body()
+        assertEquals("not_a_group", add(direct.id, team.a, d.user.id).body<ErrorResponse>().error)
+    }
+
+    @Test
+    fun `a group call rings everyone and connects each pair`() = apiTest { client ->
+        val team = client.team()
+        val (a, b, c) = listOf(team.a, team.b, team.c)
+        client.connected(a, b, c) { (wsA, wsB, wsC) ->
+            wsA.join("k1", team.group)
+            assertEquals(emptyList(), wsA.participants().userIds)
+            assertEquals(CallRingEvent("k1", team.group.id, true, a.user.id), wsB.next("call.ring").data(CallRingEvent.serializer()))
+            wsC.next("call.ring")
+
+            wsB.join("k1", team.group)
+            assertEquals(listOf(a.user.id), wsB.participants().userIds)
+            // First their own join, then B's.
+            assertEquals(a.user.id, wsA.next("call.joined").data(CallMemberEvent.serializer()).userId)
+            assertEquals(b.user.id, wsA.next("call.joined").data(CallMemberEvent.serializer()).userId)
+
+            // B offers to A only. C is not in the call yet, so nothing can be sent to C.
+            wsB.emit("call.offer", CallOfferEvent.serializer(), CallOfferEvent("k1", team.group.id, true, "for-c", toUserId = c.user.id))
+            wsB.emit("call.offer", CallOfferEvent.serializer(), CallOfferEvent("k1", team.group.id, true, "for-a", toUserId = a.user.id))
+            val offer = wsA.next("call.offer").data(CallOfferEvent.serializer())
+            assertEquals("for-a" to b.user.id, offer.sdp to offer.fromUserId)
+            wsA.emit("call.answer", CallOfferEvent.serializer(), CallOfferEvent("k1", team.group.id, true, "answer", toUserId = b.user.id))
+            assertEquals("answer", wsB.next("call.answer").data(CallOfferEvent.serializer()).sdp)
+            wsA.emit("call.ice", CallIceEvent.serializer(), CallIceEvent("k1", IceCandidateDto("0", 0, "candidate"), toUserId = b.user.id))
+            assertEquals(a.user.id, wsB.next("call.ice").data(CallIceEvent.serializer()).fromUserId)
+
+            // C pressed "call" instead of answering: same call, not a second one.
+            wsC.join("k2", team.group)
+            val present = wsC.participants()
+            assertEquals("k1", present.callId)
+            assertEquals(listOf(a.user.id, b.user.id), present.userIds)
+
+            wsA.emit("call.leave", CallMemberEvent.serializer(), CallMemberEvent("k1"))
+            assertEquals(a.user.id, wsC.next("call.left").data(CallMemberEvent.serializer()).userId)
+            // One member cannot end it for the others.
+            wsA.emit("call.end", CallEndEvent.serializer(), CallEndEvent("k1", "hangup"))
+            wsB.emit("call.leave", CallMemberEvent.serializer(), CallMemberEvent("k1"))
+            wsC.next("call.left")
+            wsC.emit("call.leave", CallMemberEvent.serializer(), CallMemberEvent("k1"))
+            assertEquals("hangup", wsA.next("call.end").data(CallEndEvent.serializer()).reason)
+        }
+        assertEquals(listOf("outgoing", "incoming", "incoming"), listOf(a, b, c).map { client.calls(it).single().direction })
+    }
+
+    @Test
+    fun `the history tells declined and missed group calls apart`() = apiTest { client ->
+        val team = client.team()
+        client.connected(team.a, team.b) { (wsA, wsB) ->
+            wsA.join("k1", team.group, video = false)
+            wsB.next("call.ring")
+            wsB.emit("call.decline", CallMemberEvent.serializer(), CallMemberEvent("k1"))
+            assertEquals("declined", wsB.next("call.end").data(CallEndEvent.serializer()).reason)
+            // C is offline and has not declined, so A keeps ringing until they give up.
+            wsA.emit("call.leave", CallMemberEvent.serializer(), CallMemberEvent("k1"))
+            assertEquals("cancelled", wsA.next("call.end").data(CallEndEvent.serializer()).reason)
+            // The call is over: nobody can walk back into it.
+            wsB.join("k1", team.group)
+            assertEquals("ended", wsB.next("call.end").let { if (it.data(CallEndEvent.serializer()).reason == "cancelled") wsB.next("call.end") else it }.data(CallEndEvent.serializer()).reason)
+        }
+        assertEquals(listOf("outgoing", "declined", "missed"), listOf(team.a, team.b, team.c).map { client.calls(it).single().direction })
+        // Someone added later does not see calls from before they joined.
+        delay(5)
+        val d = client.signUp("D", "0977001122")
+        client.post("/conversations/${team.group.id}/members") { auth(team.a); json(AddMembersRequest(listOf(d.user.id))) }
+        assertEquals(emptyList(), client.calls(d))
+    }
+
+    @Test
+    fun `losing the connection leaves the call after a grace period`() = apiTest { client ->
+        val team = client.team()
+        client.connected(team.a) { (wsA) ->
+            wsA.join("k1", team.group)
+            client.webSocket("/ws?token=${team.b.token}") {
+                join("k1", team.group)
+                participants()
+            }
+            assertEquals(team.b.user.id, wsA.next("call.left").data(CallMemberEvent.serializer()).userId)
+        }
+    }
+
+    @Test
+    fun `outsiders and direct chats cannot use group calls`() = apiTest { client ->
+        val team = client.team()
+        val d = client.signUp("D", "0977001122")
+        val direct: ConversationDto = client.post("/conversations/direct") { auth(d); json(DirectRequest(team.a.user.id)) }.body()
+        client.webSocket("/ws?token=${d.token}") {
+            join("k1", team.group)
+            join("k2", direct)
+            // A frame that does get an answer proves the two before it were handled.
+            emit("call.offer", CallOfferEvent.serializer(), CallOfferEvent("k3", direct.id, video = false, sdp = "s"))
+            emit("call.end", CallEndEvent.serializer(), CallEndEvent("k3", "cancelled"))
+        }
+        // "k2" (a group call in a direct chat) was never recorded.
+        assertTrue(client.calls(team.a).none { it.id == "k1" || it.id == "k2" })
+    }
+
+    @Test
+    fun `a call has a maximum size and ends when everyone declines`() = runBlocking {
+        val conv = UUID.randomUUID()
+        val people = List(3) { UUID.randomUUID() }
+        val calls = GroupCalls(maxParticipants = 2)
+        assertTrue(assertIs<GroupCalls.JoinResult.Joined>(calls.join("k", conv, people[0], true)).created)
+        calls.join("k", conv, people[1], true)
+        assertIs<GroupCalls.JoinResult.Full>(calls.join("k", conv, people[2], true))
+        // Joining again (after a reconnect) lists the others and does not count twice.
+        assertEquals(listOf(people[1]), assertIs<GroupCalls.JoinResult.Joined>(calls.join("k", conv, people[0], true)).others)
+        assertNull(calls.leave("k", people[2]))
+        assertEquals(listOf(people[1]), calls.leave("k", people[0])!!.remaining)
+        assertTrue(calls.leave("k", people[1])!!.ended)
+
+        // Everyone declining ends the call for the lone caller.
+        calls.join("k2", conv, people[0], true)
+        assertEquals(false, calls.decline("k2", people[1], people)!!.ended)
+        assertTrue(calls.decline("k2", people[2], people)!!.ended)
+    }
+}

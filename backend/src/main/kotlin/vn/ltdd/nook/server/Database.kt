@@ -86,6 +86,16 @@ object CallLogs : Table("call_logs") {
     override val primaryKey = PrimaryKey(id)
 }
 
+/** Members who joined or declined a group call. One-to-one calls have no rows. */
+object CallParticipants : Table("call_participants") {
+    val callId = varchar("call_id", 64)
+    val userId = javaUUID("user_id")
+    val declined = bool("declined")
+    val joinedAt = long("joined_at").nullable()
+    val leftAt = long("left_at").nullable()
+    override val primaryKey = PrimaryKey(callId, userId)
+}
+
 /** Owns the connection pool. Every query runs through [query] on the IO dispatcher. */
 class Db(config: DatabaseConfig) : AutoCloseable {
     private val dataSource = HikariDataSource(

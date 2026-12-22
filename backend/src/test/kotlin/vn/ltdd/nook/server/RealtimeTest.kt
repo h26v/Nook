@@ -1,35 +1,14 @@
 package vn.ltdd.nook.server
 
 import io.ktor.client.call.body
-import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
 import io.ktor.client.plugins.websocket.webSocket
 import io.ktor.client.request.get
 import io.ktor.client.request.post
-import io.ktor.websocket.Frame as WsFrame
-import io.ktor.websocket.readText
-import kotlinx.coroutines.withTimeout
-import kotlinx.serialization.KSerializer
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertTrue
 
 class RealtimeTest {
-
-    private suspend fun DefaultClientWebSocketSession.next(type: String): Frame = withTimeout(5_000) {
-        while (true) {
-            val frame = incoming.receive() as? WsFrame.Text ?: continue
-            val parsed = NookJson.decodeFromString(Frame.serializer(), frame.readText())
-            if (parsed.type == type) return@withTimeout parsed
-        }
-        @Suppress("UNREACHABLE_CODE")
-        error("unreachable")
-    }
-
-    private fun <T> Frame.data(serializer: KSerializer<T>): T = NookJson.decodeFromJsonElement(serializer, data)
-
-    private suspend fun <T> DefaultClientWebSocketSession.emit(type: String, serializer: KSerializer<T>, data: T) {
-        send(WsFrame.Text(NookJson.encodeToString(Frame.serializer(), Frame(type, NookJson.encodeToJsonElement(serializer, data)))))
-    }
 
     @Test
     fun `new messages are pushed to members over the socket`() = apiTest { client ->

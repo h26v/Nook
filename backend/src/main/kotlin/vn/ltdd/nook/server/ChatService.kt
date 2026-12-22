@@ -1,19 +1,20 @@
 package vn.ltdd.nook.server
 
+import org.jetbrains.exposed.v1.core.JoinType
 import org.jetbrains.exposed.v1.core.ResultRow
 import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.greater
-import org.jetbrains.exposed.v1.core.isNull
 import org.jetbrains.exposed.v1.core.greaterEq
+import org.jetbrains.exposed.v1.core.isNull
 import org.jetbrains.exposed.v1.core.lessEq
 import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.less
 import org.jetbrains.exposed.v1.core.neq
+import org.jetbrains.exposed.v1.exceptions.ExposedSQLException
 import org.jetbrains.exposed.v1.jdbc.JdbcTransaction
 import org.jetbrains.exposed.v1.jdbc.insert
-import org.jetbrains.exposed.v1.exceptions.ExposedSQLException
 import org.jetbrains.exposed.v1.jdbc.insertIgnore
 import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
@@ -41,18 +42,18 @@ class ChatService(
         val cleanName = name.trim()
         if (cleanName.isEmpty() || cleanName.length > 80) throw ApiException(400, "invalid_name")
         if (password.length < 6) throw ApiException(400, "weak_password")
+        val chosen = username?.takeIf(String::isNotBlank)?.let { Usernames.normalize(it) ?: throw ApiException(400, "invalid_username") }
         val hash = Passwords.hash(password)
         return uniqueUser {
-        val chosen = username?.takeIf(String::isNotBlank)?.let { Usernames.normalize(it) ?: throw ApiException(400, "invalid_username") }
             if (Users.selectAll().where { Users.phone eq e164 }.any()) throw ApiException(409, "phone_taken")
             val id = UUID.randomUUID()
             Users.insert {
                 it[Users.id] = id
                 it[Users.name] = cleanName
                 it[Users.phone] = e164
+                it[Users.username] = if (chosen == null) freeUsername(cleanName) else requireFree(chosen, id)
                 it[Users.passwordHash] = hash
                 it[Users.bio] = ""
-                it[Users.username] = if (chosen == null) freeUsername(cleanName) else requireFree(chosen, id)
                 it[Users.createdAt] = now()
             }
             userById(id)!!
@@ -72,13 +73,13 @@ class ChatService(
         val cleanName = name?.trim()
         if (cleanName != null && (cleanName.isEmpty() || cleanName.length > 80)) throw ApiException(400, "invalid_name")
         val cleanBio = bio?.trim()?.take(160)
+        val cleanUsername = username?.let { requireFree(Usernames.normalize(it) ?: throw ApiException(400, "invalid_username"), id) }
         Users.update({ Users.id eq id }) { row ->
             cleanName?.let { row[Users.name] = it }
-        val cleanUsername = username?.let { requireFree(Usernames.normalize(it) ?: throw ApiException(400, "invalid_username"), id) }
             cleanBio?.let { row[Users.bio] = it }
+            cleanUsername?.let { row[Users.username] = it }
         }
         userById(id) ?: throw ApiException(404, "not_found")
-            cleanUsername?.let { row[Users.username] = it }
     }
 
     /**
@@ -99,13 +100,13 @@ class ChatService(
         return db.query { Users.selectAll().where { Users.phone eq e164 }.singleOrNull()?.toUser() } ?: throw ApiException(404, "not_found")
     }
 
-    suspend fun contacts(owner: UUID): List<UserDto> = db.query {
-        val ids = Contacts.select(Contacts.contactId).where { Contacts.ownerId eq owner }.map { it[Contacts.contactId] }
     suspend fun lookupUsername(username: String): UserDto {
         val clean = Usernames.normalize(username) ?: throw ApiException(400, "invalid_username")
         return db.query { Users.selectAll().where { Users.username eq clean }.singleOrNull()?.toUser() } ?: throw ApiException(404, "not_found")
     }
 
+    suspend fun contacts(owner: UUID): List<UserDto> = db.query {
+        val ids = Contacts.select(Contacts.contactId).where { Contacts.ownerId eq owner }.map { it[Contacts.contactId] }
         if (ids.isEmpty()) emptyList() else Users.selectAll().where { Users.id inList ids }.orderBy(Users.name).map { it.toUser() }
     }
 
@@ -179,7 +180,6 @@ class ChatService(
         conversationFor(id, me)
     }
 
-    suspend fun setPinned(conversationId: UUID, userId: UUID, pinned: Boolean) = db.query {
     /**
      * Any member may add people. They see the whole history, but only messages from now on count as unread.
      * @return whether anyone new was added; people who are already in the group are skipped.
@@ -197,6 +197,7 @@ class ChatService(
 
     suspend fun isGroup(conversationId: UUID): Boolean = db.query { isGroupInternal(conversationId) }
 
+    suspend fun setPinned(conversationId: UUID, userId: UUID, pinned: Boolean) = db.query {
         requireMember(conversationId, userId)
         ConversationMembers.update({ (ConversationMembers.conversationId eq conversationId) and (ConversationMembers.userId eq userId) }) {
             it[ConversationMembers.pinned] = pinned
@@ -321,30 +322,84 @@ class ChatService(
         }
     }
 
+    /**
+     * Records a new group call.
+     * @return false if [callId] cannot be used: it belongs to another conversation or that call is already over.
+     */
+    suspend fun startGroupCall(callId: String, conversationId: UUID, callerId: UUID, video: Boolean): Boolean {
+        if (callId.isBlank() || callId.length > 64) return false
+        startCall(callId, conversationId, callerId, video)
+        return db.query {
+            CallLogs.selectAll().where { CallLogs.id eq callId }.single().let { it[CallLogs.conversationId] == conversationId && it[CallLogs.endedAt] == null }
+        }
+    }
+
+    suspend fun joinGroupCall(callId: String, userId: UUID) = db.query {
+        val updated = CallParticipants.update({ participant(callId, userId) }) {
+            it[declined] = false
+            it[leftAt] = null
+        }
+        if (updated == 0) {
+            CallParticipants.insertIgnore {
+                it[CallParticipants.callId] = callId
+                it[CallParticipants.userId] = userId
+                it[declined] = false
+            }
+        }
+        // Coming back after a dropped connection keeps the first join time.
+        CallParticipants.update({ participant(callId, userId) and CallParticipants.joinedAt.isNull() }) { it[joinedAt] = now() }
+    }
+
+    suspend fun leaveGroupCall(callId: String, userId: UUID) = db.query {
+        CallParticipants.update({ participant(callId, userId) }) { it[leftAt] = now() }
+    }
+
+    suspend fun declineGroupCall(callId: String, userId: UUID) = db.query {
+        CallParticipants.insertIgnore {
+            it[CallParticipants.callId] = callId
+            it[CallParticipants.userId] = userId
+            it[declined] = true
+        }
+    }
+
+    private fun participant(callId: String, userId: UUID) = (CallParticipants.callId eq callId) and (CallParticipants.userId eq userId)
+
     /** Conversation and participants of a call, used to relay signaling to the right people. */
     suspend fun callConversation(callId: String): UUID? = db.query {
         CallLogs.select(CallLogs.conversationId).where { CallLogs.id eq callId }.singleOrNull()?.get(CallLogs.conversationId)
     }
 
+    /** Call history as [userId] sees it. Calls from before they joined the conversation are left out. */
     suspend fun callLogs(userId: UUID): List<CallLogDto> = db.query {
-        val convIds = memberConversationIds(userId)
-        if (convIds.isEmpty()) return@query emptyList()
-        CallLogs.selectAll().where { CallLogs.conversationId inList convIds }
+        val rows = CallLogs.join(ConversationMembers, JoinType.INNER, CallLogs.conversationId, ConversationMembers.conversationId).selectAll()
+            .where { (ConversationMembers.userId eq userId) and (CallLogs.startedAt greaterEq ConversationMembers.joinedAt) }
             .orderBy(CallLogs.startedAt, SortOrder.DESC)
             .limit(100)
-            .map { row ->
-                val answered = row[CallLogs.answeredAt]
-                val ended = row[CallLogs.endedAt]
-                val direction = when {
-                    row[CallLogs.callerId] == userId -> "outgoing"
-                    answered != null -> "incoming"
-                    // The callee turned it down on purpose: not a missed call.
-                    row[CallLogs.endReason] == "declined" || row[CallLogs.endReason] == "busy" -> "declined"
+            .toList()
+        val participants = CallParticipants.selectAll().where { CallParticipants.callId inList rows.map { it[CallLogs.id] } }
+            .groupBy { it[CallParticipants.callId] }
+        rows.map { row ->
+            val group = participants[row[CallLogs.id]]
+            val mine = group?.firstOrNull { it[CallParticipants.userId] == userId }
+            val answered = row[CallLogs.answeredAt]
+            val direction = when {
+                row[CallLogs.callerId] == userId -> "outgoing"
+                group != null -> when {
+                    mine?.get(CallParticipants.joinedAt) != null -> "incoming"
+                    mine?.get(CallParticipants.declined) == true -> "declined"
                     else -> "missed"
                 }
-                val duration = if (answered != null && ended != null) ((ended - answered) / 1000).toInt() else 0
-                CallLogDto(row[CallLogs.id], row[CallLogs.conversationId].toString(), direction, row[CallLogs.video], row[CallLogs.startedAt], duration)
+                answered != null -> "incoming"
+                // The callee turned it down on purpose: not a missed call.
+                row[CallLogs.endReason] == "declined" || row[CallLogs.endReason] == "busy" -> "declined"
+                else -> "missed"
             }
+            // In a group everyone has their own duration: from when they were no longer alone until they left.
+            val from = if (group == null) answered else mine?.get(CallParticipants.joinedAt)?.let { j -> answered?.let { maxOf(it, j) } }
+            val to = if (group == null) row[CallLogs.endedAt] else mine?.get(CallParticipants.leftAt)
+            val duration = if (from != null && to != null) ((to - from) / 1000).toInt().coerceAtLeast(0) else 0
+            CallLogDto(row[CallLogs.id], row[CallLogs.conversationId].toString(), direction, row[CallLogs.video], row[CallLogs.startedAt], duration)
+        }
     }
 
     // ---------------------------------------------------------------- helpers (inside a transaction)
@@ -358,7 +413,31 @@ class ChatService(
         bio = this[Users.bio],
         avatarUrl = this[Users.avatarUrl],
         online = isOnline(this[Users.id]),
+        username = this[Users.username],
     )
+
+    /** Runs a write on `users`. The unique constraints settle two people claiming the same value at once. */
+    private suspend fun uniqueUser(block: JdbcTransaction.() -> UserDto): UserDto = try {
+        db.query(block)
+    } catch (e: ExposedSQLException) {
+        if (e.sqlState != UNIQUE_VIOLATION) throw e
+        throw ApiException(409, if (e.message.orEmpty().contains("users_username_key")) "username_taken" else "phone_taken")
+    }
+
+    private fun JdbcTransaction.requireFree(username: String, owner: UUID): String {
+        if (Users.selectAll().where { (Users.username eq username) and (Users.id neq owner) }.any()) throw ApiException(409, "username_taken")
+        return username
+    }
+
+    /** A username made from [name], numbered when it is taken. */
+    private fun JdbcTransaction.freeUsername(name: String): String {
+        val base = Usernames.baseFor(name)
+        return generateSequence(1) { it + 1 }.map { if (it == 1) base else "$base$it" }
+            .first { candidate -> Users.selectAll().where { Users.username eq candidate }.empty() }
+    }
+
+    private fun JdbcTransaction.isGroupInternal(conversationId: UUID): Boolean =
+        Conversations.select(Conversations.isGroup).where { Conversations.id eq conversationId }.singleOrNull()?.get(Conversations.isGroup) == true
 
     private fun JdbcTransaction.addContactEdge(owner: UUID, contact: UUID) {
         Contacts.insertIgnore {
@@ -370,7 +449,7 @@ class ChatService(
 
     private fun JdbcTransaction.addMembers(conversationId: UUID, ids: List<UUID>) {
         ids.forEach { uid ->
-            ConversationMembers.insert {
+            ConversationMembers.insertIgnore {
                 it[ConversationMembers.conversationId] = conversationId
                 it[userId] = uid
                 it[pinned] = false
@@ -414,31 +493,8 @@ class ChatService(
         val members = membersOf(id)
         val membership = ConversationMembers.selectAll()
             .where { (ConversationMembers.conversationId eq id) and (ConversationMembers.userId eq userId) }
-            .single()[ConversationMembers.pinned]
+            .single()
         val reads = readPointers(id)
-    /** Runs a write on `users`. The unique constraints settle two people claiming the same value at once. */
-    private suspend fun uniqueUser(block: JdbcTransaction.() -> UserDto): UserDto = try {
-        db.query(block)
-    } catch (e: ExposedSQLException) {
-        if (e.sqlState != UNIQUE_VIOLATION) throw e
-        throw ApiException(409, if (e.message.orEmpty().contains("users_username_key")) "username_taken" else "phone_taken")
-    }
-
-    private fun JdbcTransaction.requireFree(username: String, owner: UUID): String {
-        if (Users.selectAll().where { (Users.username eq username) and (Users.id neq owner) }.any()) throw ApiException(409, "username_taken")
-        return username
-    }
-
-    /** A username made from [name], numbered when it is taken. */
-    private fun JdbcTransaction.freeUsername(name: String): String {
-        val base = Usernames.baseFor(name)
-        return generateSequence(1) { it + 1 }.map { if (it == 1) base else "$base$it" }
-            .first { candidate -> Users.selectAll().where { Users.username eq candidate }.empty() }
-    }
-
-    private fun JdbcTransaction.isGroupInternal(conversationId: UUID): Boolean =
-        Conversations.select(Conversations.isGroup).where { Conversations.id eq conversationId }.singleOrNull()?.get(Conversations.isGroup) == true
-
         val myPointer = reads[userId] ?: 0L
         val unread = Messages.selectAll()
             .where {
@@ -457,7 +513,6 @@ class ChatService(
             unread = unread,
             lastMessage = last,
             createdAt = conv[Conversations.createdAt],
-        username = this[Users.username],
         )
     }
 
@@ -483,9 +538,9 @@ class ChatService(
             body = body,
         )
     }
-}
 
     private companion object {
         /** PostgreSQL's SQLSTATE for a broken unique constraint. */
         const val UNIQUE_VIOLATION = "23505"
     }
+}
