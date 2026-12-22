@@ -105,6 +105,12 @@
     <string name="group_name_hint">Weekend plans</string>
     <string name="create_group">Create group</string>
     <string name="choose_members">Choose members</string>
+    <string name="add_members">Add people</string>
+    <string name="add_members_none">Everyone in your contacts is already here.</string>
+    <plurals name="add_members_count">
+        <item quantity="one">Add %d person</item>
+        <item quantity="other">Add %d people</item>
+    </plurals>
     <plurals name="selected_count">
         <item quantity="one">%d selected</item>
         <item quantity="other">%d selected</item>

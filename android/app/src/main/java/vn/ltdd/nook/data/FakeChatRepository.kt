@@ -287,6 +287,9 @@ class FakeChatRepository(
         return conv.id
     }
 
+    override suspend fun addMembers(conversationId: String, memberIds: List<String>) =
+        updateConversation(conversationId) { it.copy(memberIds = (it.memberIds + memberIds).distinct()) }
+
     override fun updateProfile(name: String, bio: String) {
         val user = _currentUser.value ?: return
         val updated = user.copy(name = name.trim().ifEmpty { user.name }, bio = bio.trim())

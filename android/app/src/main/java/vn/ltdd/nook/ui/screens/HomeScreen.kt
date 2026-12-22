@@ -135,6 +135,7 @@ private fun ChatPane(id: String, app: AppViewModel, repository: ChatRepository, 
         showBack = showBack,
         onBack = app::closeChat,
         onCall = { video -> app.navigate(Screen.Call(id, video)) },
+        onOpenMembers = { app.navigate(Screen.GroupMembers(id)) },
     )
 }
 

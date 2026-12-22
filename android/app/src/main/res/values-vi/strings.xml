@@ -101,6 +101,11 @@
     <string name="group_name_hint">Kế hoạch cuối tuần</string>
     <string name="create_group">Tạo nhóm</string>
     <string name="choose_members">Chọn thành viên</string>
+    <string name="add_members">Thêm người</string>
+    <string name="add_members_none">Mọi người trong danh bạ của bạn đều đã ở đây.</string>
+    <plurals name="add_members_count">
+        <item quantity="other">Thêm %d người</item>
+    </plurals>
     <plurals name="selected_count">
         <item quantity="other">Đã chọn %d</item>
     </plurals>

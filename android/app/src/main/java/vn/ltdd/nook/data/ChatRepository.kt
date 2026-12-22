@@ -96,6 +96,9 @@ interface ChatRepository {
     suspend fun openDirect(userId: String): String
     suspend fun createGroup(title: String, memberIds: List<String>): String
 
+    /** Adds people to an existing group; any member may. People already in it are skipped. Throws when it fails. */
+    suspend fun addMembers(conversationId: String, memberIds: List<String>)
+
     fun updateProfile(name: String, bio: String)
 
     /**

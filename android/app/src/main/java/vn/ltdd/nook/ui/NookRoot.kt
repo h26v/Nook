@@ -29,6 +29,8 @@ import vn.ltdd.nook.ui.screens.CallScreen
 import vn.ltdd.nook.ui.screens.CallViewModel
 import vn.ltdd.nook.ui.screens.EditProfileScreen
 import vn.ltdd.nook.ui.screens.EditProfileViewModel
+import vn.ltdd.nook.ui.screens.GroupMembersScreen
+import vn.ltdd.nook.ui.screens.GroupMembersViewModel
 import vn.ltdd.nook.ui.screens.HomeScreen
 import vn.ltdd.nook.ui.screens.NewChatScreen
 import vn.ltdd.nook.ui.screens.NewGroupScreen
@@ -90,6 +92,11 @@ fun NookRoot(repository: ChatRepository) {
                     val vm: PeopleViewModel = viewModel(key = "people") { PeopleViewModel(repository) }
                     NewGroupScreen(vm, onBack = { app.back() }, onCreated = app::openChat)
                 }
+                is Screen.GroupMembers -> {
+                    val vm: GroupMembersViewModel = viewModel(key = "members-${screen.conversationId}") { GroupMembersViewModel(repository, screen.conversationId) }
+                    // Adding takes a moment; the user may have left already.
+                    GroupMembersScreen(vm, onBack = { app.back() }, onAdded = { if (app.stack.value.last() == screen) app.back() })
+                }
                 is Screen.Call -> {
                     val vm: CallViewModel = viewModel(key = "call-${screen.id}") {
                         CallViewModel(repository, screen.conversationId, screen.video, services.calls, screen.incomingCallId)
@@ -126,7 +133,7 @@ private fun Screen.depth(): Int = when (this) {
     Screen.Starting, Screen.Welcome -> 0
     is Screen.Auth -> 1
     Screen.Home -> 2
-    Screen.NewChat, Screen.EditProfile -> 3
+    Screen.NewChat, Screen.EditProfile, is Screen.GroupMembers -> 3
     Screen.NewGroup -> 4
     is Screen.Call -> 5
 }

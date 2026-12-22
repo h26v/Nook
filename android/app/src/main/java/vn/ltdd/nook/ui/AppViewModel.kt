@@ -20,6 +20,7 @@ sealed interface Screen {
     data object Home : Screen
     data object NewChat : Screen
     data object NewGroup : Screen
+    data class GroupMembers(val conversationId: String) : Screen
     /**
      * [incomingCallId] is set when the screen answers an incoming call. [id] is unique per opened call screen,
      * so its ViewModel key stays the same through rotation and exit animations but differs between calls.

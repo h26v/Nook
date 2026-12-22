@@ -160,7 +160,7 @@ class PeopleViewModel(private val repository: ChatRepository) : ViewModel() {
 }
 
 @Composable
-private fun TopBar(title: String, onBack: () -> Unit) {
+internal fun TopBar(title: String, onBack: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 14.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -363,7 +363,7 @@ fun NewGroupScreen(viewModel: PeopleViewModel, onBack: () -> Unit, onCreated: (S
 }
 
 @Composable
-private fun CheckCircle(checked: Boolean) {
+internal fun CheckCircle(checked: Boolean) {
     val bg by animateColorAsState(if (checked) Nook.Ember else Color.Transparent, spring(), label = "check")
     Box(
         Modifier

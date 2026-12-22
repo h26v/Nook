@@ -111,6 +111,7 @@ fun ChatScreen(
     showBack: Boolean,
     onBack: () -> Unit,
     onCall: (video: Boolean) -> Unit,
+    onOpenMembers: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val state by viewModel.state.collectAsStateWithLifecycle()
@@ -202,7 +203,7 @@ fun ChatScreen(
             )
         }
         Column(Modifier.fillMaxSize().imePadding()) {
-            ChatHeader(state, showBack, onBack, onCall)
+            ChatHeader(state, showBack, onBack, onCall, onOpenMembers)
             BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
                 val bubbleMax = (maxWidth * 0.76f).coerceAtMost(520.dp)
                 LazyColumn(
@@ -319,7 +320,7 @@ private fun PhotoViewer(url: String, onClose: () -> Unit) {
 }
 
 @Composable
-private fun ChatHeader(state: ChatState, showBack: Boolean, onBack: () -> Unit, onCall: (Boolean) -> Unit) {
+private fun ChatHeader(state: ChatState, showBack: Boolean, onBack: () -> Unit, onCall: (Boolean) -> Unit, onOpenMembers: () -> Unit) {
     val conv = state.conversation ?: return
     val members = conv.members(state.users, state.meId)
     Row(
@@ -333,29 +334,42 @@ private fun ChatHeader(state: ChatState, showBack: Boolean, onBack: () -> Unit, 
             IconCircle(NookIcons.ArrowLeft, stringResource(R.string.back), onBack)
             Spacer(Modifier.width(10.dp))
         }
-        if (conv.isGroup) GroupAvatar(members, 44.dp) else Avatar(members.firstOrNull(), 44.dp)
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(conv.title(state.users, state.meId), style = MaterialTheme.typography.titleMedium, color = Nook.Bone, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            AnimatedContent(
-                conv.typingUserId,
-                transitionSpec = { fadeIn(tween(220, delayMillis = 90)) togetherWith fadeOut(tween(90)) },
-                label = "status",
-            ) { typing ->
-                when {
-                    typing != null -> TypingLabel()
-                    conv.isGroup -> Text(
-                        pluralStringResource(R.plurals.members, conv.memberIds.size, conv.memberIds.size),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = Nook.Mist,
-                    )
-                    else -> {
-                        val online = members.firstOrNull()?.online == true
-                        Text(
-                            stringResource(if (online) R.string.online else R.string.offline),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = if (online) Nook.Sea else Nook.Mist,
-                        )
+        // Tapping a group's name opens its members, where people can be added.
+        Row(
+            Modifier
+                .weight(1f)
+                .clip(RoundedCornerShape(22.dp))
+                .then(if (conv.isGroup) Modifier.pressable(onClick = onOpenMembers) else Modifier),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (conv.isGroup) GroupAvatar(members, 44.dp) else Avatar(members.firstOrNull(), 44.dp)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text(conv.title(state.users, state.meId), style = MaterialTheme.typography.titleMedium, color = Nook.Bone, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                AnimatedContent(
+                    conv.typingUserId,
+                    transitionSpec = { fadeIn(tween(220, delayMillis = 90)) togetherWith fadeOut(tween(90)) },
+                    label = "status",
+                ) { typing ->
+                    when {
+                        typing != null -> TypingLabel()
+                        conv.isGroup -> Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                pluralStringResource(R.plurals.members, conv.memberIds.size, conv.memberIds.size),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = Nook.Mist,
+                                maxLines = 1,
+                            )
+                            Icon(NookIcons.ChevronRight, stringResource(R.string.add_members), tint = Nook.Mist, modifier = Modifier.size(14.dp))
+                        }
+                        else -> {
+                            val online = members.firstOrNull()?.online == true
+                            Text(
+                                stringResource(if (online) R.string.online else R.string.offline),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (online) Nook.Sea else Nook.Mist,
+                            )
+                        }
                     }
                 }
             }

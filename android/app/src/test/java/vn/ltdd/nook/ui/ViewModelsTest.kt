@@ -19,6 +19,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import vn.ltdd.nook.R
+import vn.ltdd.nook.data.ChatRepository
 import vn.ltdd.nook.data.FakeChatRepository
 import vn.ltdd.nook.data.MessageBody
 import vn.ltdd.nook.data.ProfileStore
@@ -27,6 +28,7 @@ import vn.ltdd.nook.data.remote.MemoryTokenStore
 import vn.ltdd.nook.ui.screens.AuthViewModel
 import vn.ltdd.nook.ui.screens.ChatViewModel
 import vn.ltdd.nook.ui.screens.EditProfileViewModel
+import vn.ltdd.nook.ui.screens.GroupMembersViewModel
 import vn.ltdd.nook.ui.screens.InboxViewModel
 import vn.ltdd.nook.ui.screens.LookupResult
 import vn.ltdd.nook.ui.screens.PeopleViewModel
@@ -220,6 +222,43 @@ class ViewModelsTest {
         assertTrue(vm.createGroup { created = it })
         assertNotNull(created)
         assertEquals("", vm.state.value.groupName)
+    }
+
+    @Test
+    fun `adding group members offers only contacts who are not in it`() = runTest(dispatcher) {
+        val repository = repo(backgroundScope)
+        repository.signIn("0901234567", "123456")
+        val vm = GroupMembersViewModel(repository, "c2")
+        backgroundScope.launch { vm.state.collect {} }
+        assertEquals(setOf("u2", "u4", "u6", "u7"), vm.state.value.candidates.map { it.id }.toSet())
+        assertEquals(setOf("me", "u1", "u3", "u5"), vm.state.value.members.map { it.id }.toSet())
+
+        var added = 0
+        vm.add { added++ }
+        assertEquals("Nothing selected", 0, added)
+        vm.toggle("u2")
+        vm.toggle("u4")
+        vm.toggle("u4")
+        vm.add { added++ }
+        assertEquals(1, added)
+        assertTrue(vm.state.value.members.any { it.id == "u2" })
+        assertTrue(vm.state.value.candidates.none { it.id == "u2" })
+        assertTrue(vm.state.value.selected.isEmpty())
+    }
+
+    @Test
+    fun `a failed add keeps the selection`() = runTest(dispatcher) {
+        val fake = repo(backgroundScope)
+        val offline = object : ChatRepository by fake {
+            override suspend fun addMembers(conversationId: String, memberIds: List<String>) = throw java.io.IOException("offline")
+        }
+        val vm = GroupMembersViewModel(offline, "c2")
+        backgroundScope.launch { vm.state.collect {} }
+        vm.toggle("u2")
+        vm.add { error("not added") }
+        assertTrue(vm.state.value.failed)
+        assertFalse(vm.state.value.adding)
+        assertEquals(setOf("u2"), vm.state.value.selected)
     }
 
     @Test

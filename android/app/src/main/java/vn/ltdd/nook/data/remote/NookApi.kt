@@ -28,6 +28,8 @@ interface NookApi {
     @POST("conversations/direct") suspend fun openDirect(@Body body: DirectRequest): ConversationDto
     @POST("conversations/group") suspend fun createGroup(@Body body: GroupRequest): ConversationDto
 
+    @POST("conversations/{id}/members") suspend fun addMembers(@Path("id") id: String, @Body body: MembersRequest): ConversationDto
+
     @GET("conversations/{id}/messages")
     suspend fun messages(@Path("id") id: String, @Query("before") before: Long? = null, @Query("limit") limit: Int = 50): List<MessageDto>
 

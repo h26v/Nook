@@ -438,6 +438,43 @@ class RemoteChatRepositoryTest {
     }
 
     @Test
+    fun `a group update adds the group, names its members and keeps local details`() = runBlocking {
+        val group = ConversationDto("g1", isGroup = true, title = "Team", memberIds = listOf("me", "u2"))
+        routes["GET /users/known"] = { json(ApiJson.encodeToString(listOf(me, UserDto("u2", "Ngoc")))) }
+        val repo = repo()
+        repo.signIn("0901234567", "123456")
+
+        // Someone added us to a group.
+        repo.handle(frame("conversation.updated", ApiJson.encodeToString(ConversationDto.serializer(), group)))
+        assertEquals(listOf("g1"), repo.conversations.value.map { it.id })
+
+        // Then someone we do not know joins it while a member is typing.
+        repo.handle(frame("typing", """{"conversationId":"g1","userId":"u2"}"""))
+        routes["GET /users/known"] = { json(ApiJson.encodeToString(listOf(me, UserDto("u2", "Ngoc"), tram))) }
+        repo.handle(frame("conversation.updated", ApiJson.encodeToString(ConversationDto.serializer(), group.copy(memberIds = listOf("me", "u2", "u8")))))
+        val updated = repo.conversations.value.single()
+        assertEquals(listOf("me", "u2", "u8"), updated.memberIds)
+        assertEquals("u2", updated.typingUserId)
+        assertEquals("Tram", repo.users.value["u8"]?.name)
+    }
+
+    @Test
+    fun `adding members sends their ids and applies the answer`() = runBlocking {
+        val group = ConversationDto("g1", isGroup = true, title = "Team", memberIds = listOf("me", "u2"))
+        routes["GET /conversations"] = { json(ApiJson.encodeToString(listOf(group))) }
+        routes["GET /users/known"] = { json(ApiJson.encodeToString(listOf(me, tram, UserDto("u2", "Ngoc")))) }
+        routes["POST /conversations/g1/members"] = { json(ConversationDto.serializer(), group.copy(memberIds = listOf("me", "u2", "u8"))) }
+        val repo = repo()
+        repo.signIn("0901234567", "123456")
+        repo.addMembers("g1", listOf("u8", "u8"))
+        assertEquals("""{"memberIds":["u8"]}""", requests.first { it.url.encodedPath.endsWith("/members") }.body!!.utf8())
+        assertEquals(listOf("me", "u2", "u8"), repo.conversations.value.single().memberIds)
+
+        routes["POST /conversations/g1/members"] = { json("""{"error":"member_not_found"}""", 404) }
+        assertTrue(runCatching { repo.addMembers("g1", listOf("nobody")) }.isFailure)
+    }
+
+    @Test
     fun `pushed events update typing, presence, status and calls`() = runBlocking {
         val last = MessageDto("5", "x", "c1", "me", 1, "sent", MessageBodyDto.Text("hi"))
         routes["GET /conversations"] = { json(ApiJson.encodeToString(listOf(ConversationDto("c1", false, memberIds = listOf("me", "u8"), lastMessage = last)))) }

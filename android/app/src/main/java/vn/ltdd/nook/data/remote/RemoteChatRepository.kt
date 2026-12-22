@@ -482,8 +482,18 @@ class RemoteChatRepository(
         return conv.id
     }
 
+    override suspend fun addMembers(conversationId: String, memberIds: List<String>) =
+        onConversationUpdated(api.addMembers(conversationId, MembersRequest(memberIds.distinct())))
+
     private fun putConversation(conv: Conversation) {
         _conversations.update { list -> if (list.any { it.id == conv.id }) list.map { if (it.id == conv.id) conv else it } else listOf(conv) + list }
+    }
+
+    /** A group we were added to, or one whose members changed. */
+    private suspend fun onConversationUpdated(dto: ConversationDto) {
+        // Names first, so new members never show up as strangers without a name.
+        if (dto.memberIds.any { it !in _users.value }) runCatching { api.knownUsers() }.onSuccess { putUsers(it) }
+        putConversation(mergeConversations(listOf(dto.toModel(baseUrl))).single())
     }
 
     override fun updateProfile(name: String, bio: String) {
@@ -556,6 +566,7 @@ class RemoteChatRepository(
         fun <T> decode(serializer: KSerializer<T>): T = ApiJson.decodeFromJsonElement(serializer, frame.data)
         when (frame.type) {
             "message.new" -> onNewMessage(decode(MessageDto.serializer()))
+            "conversation.updated" -> onConversationUpdated(decode(ConversationDto.serializer()))
             "message.status" -> {
                 val e = decode(StatusEvent.serializer())
                 setStatus(e.conversationId, e.messageId, ApiMappers.statusOf(e.status))

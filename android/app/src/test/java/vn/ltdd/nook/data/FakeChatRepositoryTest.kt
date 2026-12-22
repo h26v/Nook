@@ -121,6 +121,12 @@ class FakeChatRepositoryTest {
     }
 
     @Test
+    fun `adds members to a group once`() = runRepo { repo ->
+        repo.addMembers("c2", listOf("u1", "u7", "u7"))
+        assertEquals(listOf("me", "u1", "u3", "u5", "u7"), repo.conversations.value.first { it.id == "c2" }.memberIds)
+    }
+
+    @Test
     fun `marks as read and toggles pin`() = runRepo { repo ->
         repo.markRead("c2")
         assertEquals(0, repo.conversations.value.first { it.id == "c2" }.unread)

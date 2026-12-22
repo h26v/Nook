@@ -474,13 +474,13 @@ fun TypingLabel(modifier: Modifier = Modifier) {
 }
 
 @Composable
-fun PersonRow(user: User, onClick: () -> Unit, modifier: Modifier = Modifier, trailing: @Composable () -> Unit = {}) {
+fun PersonRow(user: User, onClick: (() -> Unit)?, modifier: Modifier = Modifier, trailing: @Composable () -> Unit = {}) {
     Row(
         modifier
             .fillMaxWidth()
             .padding(horizontal = 10.dp)
             .clip(RoundedCornerShape(22.dp))
-            .pressable(onClick = onClick)
+            .then(if (onClick != null) Modifier.pressable(onClick = onClick) else Modifier)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
