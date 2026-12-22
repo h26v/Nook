@@ -100,20 +100,22 @@ class ChatService(
         return db.query { Users.selectAll().where { Users.phone eq e164 }.singleOrNull()?.toUser() } ?: throw ApiException(404, "not_found")
     }
 
-    suspend fun lookupUsername(username: String): UserDto {
+    /** Does not reveal the phone number, unless [asker] already knows it. */
+    suspend fun lookupUsername(username: String, asker: UUID): UserDto {
         val clean = Usernames.normalize(username) ?: throw ApiException(400, "invalid_username")
-        return db.query { Users.selectAll().where { Users.username eq clean }.singleOrNull()?.toUser() } ?: throw ApiException(404, "not_found")
+        return db.query { Users.selectAll().where { Users.username eq clean }.singleOrNull()?.toUser(knownPhones(asker)) } ?: throw ApiException(404, "not_found")
     }
 
     suspend fun contacts(owner: UUID): List<UserDto> = db.query {
         val ids = Contacts.select(Contacts.contactId).where { Contacts.ownerId eq owner }.map { it[Contacts.contactId] }
-        if (ids.isEmpty()) emptyList() else Users.selectAll().where { Users.id inList ids }.orderBy(Users.name).map { it.toUser() }
+        if (ids.isEmpty()) emptyList() else Users.selectAll().where { Users.id inList ids }.orderBy(Users.name).map { it.toUser(knownPhones(owner)) }
     }
 
-    suspend fun addContact(owner: UUID, contact: UUID) = db.query {
+    /** @param phone the number [owner] found this person by, if any; it stays visible to them. */
+    suspend fun addContact(owner: UUID, contact: UUID, phone: String? = null) = db.query {
         if (owner == contact) throw ApiException(400, "cannot_add_self")
-        if (userById(contact) == null) throw ApiException(404, "not_found")
-        addContactEdge(owner, contact)
+        val person = userById(contact) ?: throw ApiException(404, "not_found")
+        addContactEdge(owner, contact, knowsPhone = phone != null && phone == person.phone)
     }
 
     /** Users that [userId] shares a conversation with, so the app can show names and avatars of group members. */
@@ -123,7 +125,7 @@ class ChatService(
             ConversationMembers.select(ConversationMembers.userId).where { ConversationMembers.conversationId inList convIds }.map { it[ConversationMembers.userId] }
         val contactIds = Contacts.select(Contacts.contactId).where { Contacts.ownerId eq userId }.map { it[Contacts.contactId] }
         val all = (memberIds + contactIds + userId).distinct()
-        Users.selectAll().where { Users.id inList all }.map { it.toUser() }
+        Users.selectAll().where { Users.id inList all }.map { it.toUser(knownPhones(userId)) }
     }
 
     // ---------------------------------------------------------------- conversations
@@ -139,9 +141,9 @@ class ChatService(
     }
 
     /** Idempotent: returns the existing direct chat between the two users, or creates it. */
-    suspend fun openDirect(me: UUID, other: UUID): ConversationDto = db.query {
+    suspend fun openDirect(me: UUID, other: UUID, phone: String? = null): ConversationDto = db.query {
         if (me == other) throw ApiException(400, "cannot_chat_with_self")
-        if (userById(other) == null) throw ApiException(404, "not_found")
+        val person = userById(other) ?: throw ApiException(404, "not_found")
         val key = listOf(me.toString(), other.toString()).sorted().joinToString(":")
         val existing = Conversations.select(Conversations.id).where { Conversations.directKey eq key }.singleOrNull()?.get(Conversations.id)
         val id = existing ?: UUID.randomUUID().also { id ->
@@ -156,7 +158,7 @@ class ChatService(
             addMembers(id, listOf(me, other))
         }
         // Starting a chat with someone also saves them as a contact.
-        addContactEdge(me, other)
+        addContactEdge(me, other, knowsPhone = phone != null && phone == person.phone)
         conversationFor(id, me)
     }
 
@@ -406,10 +408,11 @@ class ChatService(
 
     private fun JdbcTransaction.userById(id: UUID): UserDto? = Users.selectAll().where { Users.id eq id }.singleOrNull()?.toUser()
 
-    private fun ResultRow.toUser() = UserDto(
+    /** @param phonesFor whose numbers may be included; null means the caller is allowed to see this one. */
+    private fun ResultRow.toUser(phonesFor: Set<UUID>? = null) = UserDto(
         id = this[Users.id].toString(),
         name = this[Users.name],
-        phone = this[Users.phone],
+        phone = if (phonesFor == null || this[Users.id] in phonesFor) this[Users.phone] else "",
         bio = this[Users.bio],
         avatarUrl = this[Users.avatarUrl],
         online = isOnline(this[Users.id]),
@@ -439,10 +442,17 @@ class ChatService(
     private fun JdbcTransaction.isGroupInternal(conversationId: UUID): Boolean =
         Conversations.select(Conversations.isGroup).where { Conversations.id eq conversationId }.singleOrNull()?.get(Conversations.isGroup) == true
 
-    private fun JdbcTransaction.addContactEdge(owner: UUID, contact: UUID) {
+    /** People whose phone number [userId] may see: their own, and contacts they found by number. */
+    private fun JdbcTransaction.knownPhones(userId: UUID): Set<UUID> =
+        Contacts.select(Contacts.contactId).where { (Contacts.ownerId eq userId) and (Contacts.knowsPhone eq true) }
+            .map { it[Contacts.contactId] }.toSet() + userId
+
+    private fun JdbcTransaction.addContactEdge(owner: UUID, contact: UUID, knowsPhone: Boolean) {
+        if (knowsPhone) Contacts.update({ (Contacts.ownerId eq owner) and (Contacts.contactId eq contact) }) { it[Contacts.knowsPhone] = true }
         Contacts.insertIgnore {
             it[ownerId] = owner
             it[contactId] = contact
+            it[Contacts.knowsPhone] = knowsPhone
             it[createdAt] = now()
         }
     }

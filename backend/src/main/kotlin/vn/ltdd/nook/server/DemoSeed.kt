@@ -38,7 +38,11 @@ class DemoSeed(private val db: Db, private val service: ChatService) {
             service.send(UUID.fromString(conv), from, UUID.randomUUID().toString(), MessageBodyDto.Text(text))
         }
 
-        val withAnh = service.openDirect(me, anh).id
+        // The demo account found its friends by phone number.
+        val phones = db.query { Users.selectAll().associate { it[Users.id] to it[Users.phone] } }
+        suspend fun openDirect(other: UUID) = service.openDirect(me, other, phones[other])
+
+        val withAnh = openDirect(anh).id
         say(withAnh, anh, "Tối nay nhóm mình chốt màn hình chat nhé?")
         say(withAnh, me, "Ok, mình đang làm phần bubble với thanh nhập tin.")
         say(withAnh, anh, "Mai 9h demo thử với thầy được không?")
@@ -48,11 +52,11 @@ class DemoSeed(private val db: Db, private val service: ChatService) {
         say(team, bao, "Mình viết unit test cho PhoneNumbers luôn.")
         say(team, me, "Tuyệt. Mình nối giao diện vào repository sau.")
 
-        val withNgoc = service.openDirect(me, ngoc).id
+        val withNgoc = openDirect(ngoc).id
         say(withNgoc, me, "Bảng màu mới ổn chưa Ngọc?")
         say(withNgoc, ngoc, "Ember trên nền mực nhìn sang lắm. Giữ nhé.")
 
-        service.openDirect(me, ha)
+        openDirect(ha)
         log.info("Seeded demo data: sign in with 0901 234 567 / $PASSWORD")
     }
 

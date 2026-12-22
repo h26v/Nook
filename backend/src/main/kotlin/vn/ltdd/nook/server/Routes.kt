@@ -59,7 +59,7 @@ fun Route.apiRoutes(config: AppConfig, service: ChatService, tokens: Tokens, rea
         get("/users/lookup") {
             val username = call.request.queryParameters["username"]
             if (username != null) {
-                call.respond(service.lookupUsername(username))
+                call.respond(service.lookupUsername(username, call.userId()))
             } else {
                 val phone = call.request.queryParameters["phone"] ?: throw ApiException(400, "invalid_phone")
                 call.respond(service.lookup(phone))
@@ -71,7 +71,7 @@ fun Route.apiRoutes(config: AppConfig, service: ChatService, tokens: Tokens, rea
         get("/contacts") { call.respond(service.contacts(call.userId())) }
         post("/contacts") {
             val req = call.receive<AddContactRequest>()
-            service.addContact(call.userId(), req.userId.toUuid())
+            service.addContact(call.userId(), req.userId.toUuid(), req.phone)
             call.respond(HttpStatusCode.NoContent)
         }
 
@@ -79,7 +79,7 @@ fun Route.apiRoutes(config: AppConfig, service: ChatService, tokens: Tokens, rea
             get { call.respond(service.conversations(call.userId())) }
             post("/direct") {
                 val req = call.receive<DirectRequest>()
-                call.respond(service.openDirect(call.userId(), req.userId.toUuid()))
+                call.respond(service.openDirect(call.userId(), req.userId.toUuid(), req.phone))
             }
             post("/group") {
                 val req = call.receive<GroupRequest>()

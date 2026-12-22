@@ -146,7 +146,7 @@ class Realtime(private val service: ChatService, val hub: Hub, private val group
         if (call.others.isNotEmpty()) service.answerCall(call.callId)
 
         // The newcomer sends an offer to everyone on this list; the people already there wait for it.
-        val present = CallParticipantsEvent(call.callId, e.conversationId, call.video, call.others.map(UUID::toString))
+        val present = CallParticipantsEvent(call.callId, e.callId, e.conversationId, call.video, call.others.map(UUID::toString))
         hub.send(listOf(userId), "call.participants", CallParticipantsEvent.serializer(), present)
         // The joiner is told too, so their other phones stop ringing.
         hub.send(call.others + userId, "call.joined", CallMemberEvent.serializer(), CallMemberEvent(call.callId, userId.toString()))

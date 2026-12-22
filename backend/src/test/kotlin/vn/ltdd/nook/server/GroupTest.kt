@@ -111,7 +111,7 @@ class GroupTest {
             // C pressed "call" instead of answering: same call, not a second one.
             wsC.join("k2", team.group)
             val present = wsC.participants()
-            assertEquals("k1", present.callId)
+            assertEquals("k1" to "k2", present.callId to present.requestId)
             assertEquals(listOf(a.user.id, b.user.id), present.userIds)
 
             wsA.emit("call.leave", CallMemberEvent.serializer(), CallMemberEvent("k1"))

@@ -57,6 +57,22 @@ class UsernameTest {
     }
 
     @Test
+    fun `a phone number is only visible to people who found the account by it`() = apiTest { client ->
+        val a = client.signUp("A", "0901234567", username = "duong")
+        val b = client.signUp("B", "0888999000", username = "tram")
+        suspend fun phoneInContacts() = client.get("/contacts") { auth(a) }.body<List<UserDto>>().single().phone
+        assertEquals("", client.get("/users/lookup") { auth(a); parameter("username", "tram") }.body<UserDto>().phone)
+        client.post("/contacts") { auth(a); json(AddContactRequest(b.user.id)) }
+        client.post("/contacts") { auth(a); json(AddContactRequest(b.user.id, phone = "+84888000000")) }
+        assertEquals("", phoneInContacts())
+        assertEquals("", client.get("/users/known") { auth(a) }.body<List<UserDto>>().first { it.id == b.user.id }.phone)
+
+        val found: UserDto = client.get("/users/lookup") { auth(a); parameter("phone", "0888999000") }.body()
+        client.post("/conversations/direct") { auth(a); json(DirectRequest(found.id, found.phone)) }
+        assertEquals("+84888999000", phoneInContacts())
+    }
+
+    @Test
     fun `the username can be changed but not to someone else's`() = apiTest { client ->
         val a = client.signUp("A", "0901234567", username = "duong")
         client.signUp("B", "0888999000", username = "tram")

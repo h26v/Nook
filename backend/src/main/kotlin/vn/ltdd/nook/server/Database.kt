@@ -27,6 +27,7 @@ object Users : Table("users") {
 object Contacts : Table("contacts") {
     val ownerId = javaUUID("owner_id")
     val contactId = javaUUID("contact_id")
+    val knowsPhone = bool("knows_phone")
     val createdAt = long("created_at")
     override val primaryKey = PrimaryKey(ownerId, contactId)
 }

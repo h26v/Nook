@@ -19,6 +19,7 @@ val NookJson = Json {
 data class UserDto(
     val id: String,
     val name: String,
+    /** Empty unless it is the requesting user's own number or one they already know (they found the person by it). */
     val phone: String,
     val bio: String,
     val avatarUrl: String? = null,
@@ -87,8 +88,8 @@ data class CallLogDto(
 @Serializable data class TokenPair(val accessToken: String, val refreshToken: String)
 @Serializable data class UpdateProfileRequest(val name: String? = null, val bio: String? = null, val username: String? = null)
 @Serializable data class ChangePasswordRequest(val currentPassword: String, val newPassword: String)
-@Serializable data class AddContactRequest(val userId: String)
-@Serializable data class DirectRequest(val userId: String)
+@Serializable data class AddContactRequest(val userId: String, val phone: String? = null)
+@Serializable data class DirectRequest(val userId: String, val phone: String? = null)
 @Serializable data class GroupRequest(val title: String, val memberIds: List<String>)
 @Serializable data class AddMembersRequest(val memberIds: List<String>)
 @Serializable data class SendMessageRequest(val clientId: String, val body: MessageBodyDto)
@@ -117,7 +118,8 @@ data class CallLogDto(
 // Group calls. Offers, answers and candidates reuse the events above with `toUserId` set.
 @Serializable data class CallJoinEvent(val callId: String, val conversationId: String, val video: Boolean, val rejoin: Boolean = false)
 @Serializable data class CallRingEvent(val callId: String, val conversationId: String, val video: Boolean, val fromUserId: String)
-@Serializable data class CallParticipantsEvent(val callId: String, val conversationId: String, val video: Boolean, val userIds: List<String>)
+/** [requestId] is the callId from the `call.join` this answers; [callId] differs when a call was already running. */
+@Serializable data class CallParticipantsEvent(val callId: String, val requestId: String, val conversationId: String, val video: Boolean, val userIds: List<String>)
 @Serializable data class CallMemberEvent(val callId: String, val userId: String = "")
 
 @Serializable data class IceCandidateDto(val sdpMid: String?, val sdpMLineIndex: Int, val candidate: String)
