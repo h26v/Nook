@@ -158,6 +158,10 @@
     <string name="call_decline">Decline</string>
     <string name="call_connecting">Connecting</string>
     <string name="call_ended">Call ended</string>
+    <string name="call_group_from">%1$s is calling</string>
+    <string name="call_you">You</string>
+    <string name="call_waiting">Waiting for others to join</string>
+    <string name="call_full">This call is full</string>
     <string name="no_camera_app">No camera app on this device</string>
     <string name="not_sent_retry">Not sent · Tap to retry</string>
     <string name="inbox_empty_title">No conversations yet</string>

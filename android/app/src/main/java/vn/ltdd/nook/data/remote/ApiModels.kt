@@ -92,9 +92,16 @@ data class CallLogDto(val id: String, val conversationId: String, val direction:
 @Serializable data class StatusEvent(val messageId: String, val conversationId: String, val status: String)
 @Serializable data class TypingEvent(val conversationId: String, val userId: String = "")
 @Serializable data class PresenceEvent(val userId: String, val online: Boolean)
-@Serializable data class CallOfferEvent(val callId: String, val conversationId: String, val video: Boolean, val sdp: String, val fromUserId: String = "")
+@Serializable data class CallOfferEvent(val callId: String, val conversationId: String, val video: Boolean, val sdp: String, val fromUserId: String = "", val toUserId: String = "")
 @Serializable data class IceCandidateDto(val sdpMid: String?, val sdpMLineIndex: Int, val candidate: String)
-@Serializable data class CallIceEvent(val callId: String, val candidate: IceCandidateDto, val fromUserId: String = "")
+@Serializable data class CallIceEvent(val callId: String, val candidate: IceCandidateDto, val fromUserId: String = "", val toUserId: String = "")
 @Serializable data class CallEndEvent(val callId: String, val reason: String, val fromUserId: String = "")
+
+// Group calls. Offers, answers and candidates reuse the events above with `toUserId` set.
+@Serializable data class CallJoinEvent(val callId: String, val conversationId: String, val video: Boolean, val rejoin: Boolean = false)
+@Serializable data class CallRingEvent(val callId: String, val conversationId: String, val video: Boolean, val fromUserId: String)
+@Serializable data class CallParticipantsEvent(val callId: String, val requestId: String, val conversationId: String, val video: Boolean, val userIds: List<String>)
+@Serializable data class CallMemberEvent(val callId: String, val userId: String = "")
+
 @Serializable data class IceServerDto(val urls: List<String>, val username: String? = null, val credential: String? = null)
 @Serializable data class IceServersResponse(val iceServers: List<IceServerDto>)

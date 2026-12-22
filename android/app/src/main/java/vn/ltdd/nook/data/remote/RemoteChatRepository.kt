@@ -73,7 +73,12 @@ class RemoteChatRepository(
         scope = scope,
         accessToken = { tokens.current?.access },
         beforeReconnect = { refreshMe() },
-        onOpen = { scope.launch { catchUp() } },
+        onOpen = {
+            scope.launch {
+                rejoinGroupCall()
+                catchUp()
+            }
+        },
         onFrame = { frame -> scope.launch { handle(frame) } },
     )
 
@@ -231,6 +236,7 @@ class RemoteChatRepository(
     private suspend fun clearSession() {
         socket.stop()
         withContext(Dispatchers.IO) { tokens.save(null) }
+        activeJoin = null
         _currentUser.value = null
         _synced.value = false
         _users.value = emptyMap()
@@ -548,11 +554,29 @@ class RemoteChatRepository(
 
     override fun sendCallSignal(signal: CallSignal) {
         when (signal) {
-            is CallSignal.Offer -> sendFrame("call.offer", CallOfferEvent.serializer(), CallOfferEvent(signal.callId, signal.conversationId, signal.video, signal.sdp))
-            is CallSignal.Answer -> sendFrame("call.answer", CallOfferEvent.serializer(), CallOfferEvent(signal.callId, signal.conversationId, signal.video, signal.sdp))
-            is CallSignal.Ice -> sendFrame("call.ice", CallIceEvent.serializer(), CallIceEvent(signal.callId, IceCandidateDto(signal.sdpMid, signal.sdpMLineIndex, signal.candidate)))
+            is CallSignal.Offer -> sendFrame("call.offer", CallOfferEvent.serializer(), CallOfferEvent(signal.callId, signal.conversationId, signal.video, signal.sdp, toUserId = signal.peerId))
+            is CallSignal.Answer -> sendFrame("call.answer", CallOfferEvent.serializer(), CallOfferEvent(signal.callId, signal.conversationId, signal.video, signal.sdp, toUserId = signal.peerId))
+            is CallSignal.Ice -> sendFrame("call.ice", CallIceEvent.serializer(), CallIceEvent(signal.callId, IceCandidateDto(signal.sdpMid, signal.sdpMLineIndex, signal.candidate), toUserId = signal.peerId))
             is CallSignal.End -> sendFrame("call.end", CallEndEvent.serializer(), CallEndEvent(signal.callId, signal.reason))
+            is CallSignal.Join -> {
+                activeJoin = CallJoinEvent(signal.callId, signal.conversationId, signal.video)
+                sendFrame("call.join", CallJoinEvent.serializer(), activeJoin!!)
+            }
+            is CallSignal.Leave -> {
+                activeJoin = null
+                sendFrame("call.leave", CallMemberEvent.serializer(), CallMemberEvent(signal.callId))
+            }
+            is CallSignal.Decline -> sendFrame("call.decline", CallMemberEvent.serializer(), CallMemberEvent(signal.callId))
+            is CallSignal.Ring, is CallSignal.Participants, is CallSignal.Joined, is CallSignal.Left -> Unit // Only ever received.
         }
+    }
+
+    /** The group call we are in, so it can be joined again when the socket comes back. `rejoin` once the server let us in. */
+    private var activeJoin: CallJoinEvent? = null
+
+    /** The media connections outlive a short network loss, but the server drops us from the call after a while. */
+    internal fun rejoinGroupCall() {
+        activeJoin?.let { sendFrame("call.join", CallJoinEvent.serializer(), it) }
     }
 
     private fun <T> sendFrame(type: String, serializer: KSerializer<T>, data: T) {
@@ -585,11 +609,39 @@ class RemoteChatRepository(
                 val e = decode(PresenceEvent.serializer())
                 _users.update { all -> all[e.userId]?.let { all + (e.userId to it.copy(online = e.online)) } ?: all }
             }
-            "call.offer" -> decode(CallOfferEvent.serializer()).let { _callSignals.emit(CallSignal.Offer(it.callId, it.conversationId, it.video, it.sdp, it.fromUserId)) }
-            "call.answer" -> decode(CallOfferEvent.serializer()).let { _callSignals.emit(CallSignal.Answer(it.callId, it.conversationId, it.video, it.sdp, it.fromUserId)) }
-            "call.ice" -> decode(CallIceEvent.serializer()).let { _callSignals.emit(CallSignal.Ice(it.callId, it.candidate.sdpMid, it.candidate.sdpMLineIndex, it.candidate.candidate)) }
-            "call.end" -> decode(CallEndEvent.serializer()).let { _callSignals.emit(CallSignal.End(it.callId, it.reason)) }
+            // Signals addressed to us by another participant of a group call name their sender as the peer.
+            "call.offer" -> decode(CallOfferEvent.serializer()).let {
+                _callSignals.emit(CallSignal.Offer(it.callId, it.conversationId, it.video, it.sdp, it.fromUserId, peerId = if (it.toUserId.isEmpty()) "" else it.fromUserId))
+                if (it.toUserId.isEmpty()) ensureConversation(it.conversationId)
+            }
+            "call.answer" -> decode(CallOfferEvent.serializer()).let {
+                _callSignals.emit(CallSignal.Answer(it.callId, it.conversationId, it.video, it.sdp, it.fromUserId, peerId = if (it.toUserId.isEmpty()) "" else it.fromUserId))
+            }
+            "call.ice" -> decode(CallIceEvent.serializer()).let {
+                _callSignals.emit(CallSignal.Ice(it.callId, it.candidate.sdpMid, it.candidate.sdpMLineIndex, it.candidate.candidate, peerId = if (it.toUserId.isEmpty()) "" else it.fromUserId))
+            }
+            "call.end" -> decode(CallEndEvent.serializer()).let {
+                if (activeJoin?.callId == it.callId) activeJoin = null
+                _callSignals.emit(CallSignal.End(it.callId, it.reason))
+            }
+            "call.ring" -> decode(CallRingEvent.serializer()).let {
+                _callSignals.emit(CallSignal.Ring(it.callId, it.conversationId, it.video, it.fromUserId))
+                ensureConversation(it.conversationId)
+            }
+            "call.participants" -> decode(CallParticipantsEvent.serializer()).let {
+                if (activeJoin?.callId == it.requestId) activeJoin = CallJoinEvent(it.callId, it.conversationId, it.video, rejoin = true)
+                _callSignals.emit(CallSignal.Participants(it.callId, it.requestId, it.conversationId, it.video, it.userIds))
+            }
+            "call.joined" -> decode(CallMemberEvent.serializer()).let { _callSignals.emit(CallSignal.Joined(it.callId, it.userId)) }
+            "call.left" -> decode(CallMemberEvent.serializer()).let { _callSignals.emit(CallSignal.Left(it.callId, it.userId)) }
         }
+    }
+
+    /** Fetches a conversation someone else just started with us, and its members. */
+    private suspend fun ensureConversation(id: String) {
+        if (_conversations.value.any { it.id == id }) return
+        runCatching { api.knownUsers() }.onSuccess { putUsers(it) }
+        runCatching { api.conversation(id) }.onSuccess { putConversation(it.toModel(baseUrl)) }
     }
 
     private suspend fun onNewMessage(dto: MessageDto) {

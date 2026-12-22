@@ -1,6 +1,8 @@
 package vn.ltdd.nook.call
 
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -11,11 +13,18 @@ import kotlinx.coroutines.launch
 import vn.ltdd.nook.data.CallSignal
 import vn.ltdd.nook.data.ChatRepository
 
-/** A call offer waiting for the user to accept or decline. */
-data class IncomingCall(val callId: String, val conversationId: String, val video: Boolean, val fromUserId: String, val offerSdp: String)
+/** A ringing call waiting for the user to accept or decline. [offerSdp] is only set for a 1-1 call. */
+data class IncomingCall(
+    val callId: String,
+    val conversationId: String,
+    val video: Boolean,
+    val fromUserId: String,
+    val offerSdp: String = "",
+    val group: Boolean = false,
+)
 
 /**
- * App-wide call coordinator. Watches signaling for incoming offers (the app navigates to the call screen),
+ * App-wide call coordinator. Watches signaling for incoming calls (the app navigates to the call screen),
  * answers "busy" when a call is already active, and buffers ICE candidates that arrive before the
  * call screen's engine exists.
  *
@@ -40,6 +49,7 @@ class CallManager(
         .stateIn(scope, SharingStarted.Eagerly, false)
 
     private val bufferedIce = mutableMapOf<String, MutableList<CallSignal.Ice>>()
+    private var ringTimeout: Job? = null
 
     val realCalls: Boolean get() = engineFactory != null && repository.supportsRealCalls
 
@@ -47,25 +57,40 @@ class CallManager(
         scope.launch {
             repository.callSignals.collect { signal ->
                 when (signal) {
-                    is CallSignal.Offer -> {
+                    // Between participants of a group call; only their call screen cares.
+                    is CallSignal.Offer -> if (signal.peerId.isEmpty()) {
                         if (activeCallId != null || _incoming.value != null) {
                             repository.sendCallSignal(CallSignal.End(signal.callId, "busy"))
                         } else {
                             _incoming.value = IncomingCall(signal.callId, signal.conversationId, signal.video, signal.fromUserId, signal.sdp)
                         }
                     }
-                    is CallSignal.Ice -> if (signal.callId != activeCallId) {
+                    is CallSignal.Ice -> if (signal.callId != activeCallId && signal.peerId.isEmpty()) {
                         bufferedIce.getOrPut(signal.callId) { mutableListOf() } += signal
                     }
-                    // The caller gave up before we answered.
-                    is CallSignal.End -> if (_incoming.value?.callId == signal.callId && activeCallId != signal.callId) {
-                        _incoming.value = null
-                        bufferedIce.remove(signal.callId)
+                    // Busy phones let a group call ring out: the others can talk without us, and it shows as missed.
+                    is CallSignal.Ring -> if (activeCallId == null && _incoming.value == null) {
+                        _incoming.value = IncomingCall(signal.callId, signal.conversationId, signal.video, signal.fromUserId, group = true)
+                        ringTimeout = scope.launch {
+                            delay(GROUP_RING_MS)
+                            stopRinging(signal.callId)
+                        }
                     }
-                    is CallSignal.Answer -> Unit
+                    // The caller gave up before we answered.
+                    is CallSignal.End -> stopRinging(signal.callId)
+                    // Answered on another phone of ours.
+                    is CallSignal.Joined -> if (signal.userId == repository.currentUser.value?.id) stopRinging(signal.callId)
+                    else -> Unit
                 }
             }
         }
+    }
+
+    private fun stopRinging(callId: String) {
+        if (_incoming.value?.callId != callId) return
+        ringTimeout?.cancel()
+        _incoming.value = null
+        bufferedIce.remove(callId)
     }
 
     fun createEngine(listener: CallEngineListener): CallEngine? = if (realCalls) engineFactory?.invoke(listener) else null
@@ -74,7 +99,10 @@ class CallManager(
     fun attach(callId: String): List<CallSignal.Ice> {
         activeCallId = callId
         _active.value = callId
-        if (_incoming.value?.callId == callId) _incoming.value = null
+        if (_incoming.value?.callId == callId) {
+            ringTimeout?.cancel()
+            _incoming.value = null
+        }
         return bufferedIce.remove(callId).orEmpty()
     }
 
@@ -88,12 +116,16 @@ class CallManager(
 
     /** Declines a ringing call without opening the app (the "Decline" button of the call notification). */
     fun decline(callId: String) {
-        if (_incoming.value?.callId != callId) return
-        repository.sendCallSignal(CallSignal.End(callId, "declined"))
-        _incoming.value = null
-        bufferedIce.remove(callId)
+        val call = pending(callId) ?: return
+        repository.sendCallSignal(if (call.group) CallSignal.Decline(callId) else CallSignal.End(callId, "declined"))
+        stopRinging(callId)
     }
 
     /** Looks up a pending offer (the call screen is created from its id). */
     fun pending(callId: String): IncomingCall? = _incoming.value?.takeIf { it.callId == callId }
+
+    companion object {
+        /** How long a group call rings. A 1-1 call rings until the caller gives up. */
+        const val GROUP_RING_MS = 45_000L
+    }
 }

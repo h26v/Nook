@@ -20,7 +20,7 @@ import java.util.UUID
 enum class CallPhase {
     /** Someone is calling us; waiting for accept or decline. */
     Incoming,
-    /** We are calling; the other phone is ringing. */
+    /** We are calling; the other phones are ringing. */
     Calling,
     /** Answered, media is connecting. */
     Connecting,
@@ -28,209 +28,283 @@ enum class CallPhase {
     Ended,
 }
 
+/** Another person in a group call. */
+data class CallParticipant(
+    val userId: String,
+    val connected: Boolean = false,
+    /** Their video is arriving; false while their camera is off. */
+    val video: Boolean = false,
+)
+
 data class CallUiState(
     val phase: CallPhase = CallPhase.Calling,
+    /** A video call; the camera itself may still be off. */
+    val video: Boolean = false,
     val seconds: Int = 0,
     val muted: Boolean = false,
     val speaker: Boolean = false,
     val cameraOn: Boolean = true,
+    /** 1-1 call: the other person's video is arriving. */
     val remoteVideo: Boolean = false,
+    /** Group call: everyone else in it, in the order they joined. */
+    val participants: List<CallParticipant> = emptyList(),
     /** Our camera is open; without one the self view shows the avatar. */
     val localVideo: Boolean = false,
     val canSwitchCamera: Boolean = false,
-    /** The screen should ask for microphone (and camera) permission, then call [CallViewModel.onPermissions]. */
+    /** The screen should ask for microphone (and camera) permission, then call [BaseCallViewModel.onPermissions]. */
     val needsPermissions: Boolean = false,
+    /** Set when the group call had no room for us. */
+    val full: Boolean = false,
 ) {
     val connected: Boolean get() = phase == CallPhase.Connected
 }
 
 /**
- * Drives one call screen. With a [CallManager] whose back end supports calls, it runs a real WebRTC call
- * with signaling over the WebSocket; otherwise (fake back end, unit tests) it simulates ringing then connecting.
- * Everything lives in the ViewModel, so rotating the phone keeps the call and its timer.
- *
- * @param incomingCallId set when the screen was opened for an incoming call.
+ * What 1-1 and group calls share: phases, permissions, the timer and the controls. With a [CallManager] whose back
+ * end supports calls, subclasses run a real WebRTC call with signaling over the WebSocket; otherwise (fake back end,
+ * unit tests) they simulate one. Everything lives in the ViewModel, so rotating the phone keeps the call.
  */
-class CallViewModel(
-    private val repository: ChatRepository,
+abstract class BaseCallViewModel(
+    protected val repository: ChatRepository,
     val conversationId: String,
-    val video: Boolean,
-    private val calls: CallManager? = null,
-    incomingCallId: String? = null,
+    video: Boolean,
+    protected val calls: CallManager?,
+    protected val incomingCallId: String?,
 ) : ViewModel(), CallEngineListener {
 
-    private val offer = incomingCallId?.let { calls?.pending(it) }
-    private val callId: String = incomingCallId ?: UUID.randomUUID().toString()
-    private val engine: CallEngine? = calls?.createEngine(this)
+    protected val incoming = incomingCallId?.let { calls?.pending(it) }
+
+    /** Who is calling, when the screen was opened for an incoming call. */
+    val callerId: String? get() = incoming?.fromUserId
+    protected var callId: String = incomingCallId ?: UUID.randomUUID().toString()
+    protected val engine: CallEngine? = calls?.createEngine(this)
     val videoSurfaces get() = engine?.video
 
-    private val _state = MutableStateFlow(
+    protected val ui = MutableStateFlow(
         CallUiState(
-            phase = if (offer != null) CallPhase.Incoming else CallPhase.Calling,
+            phase = if (incoming != null) CallPhase.Incoming else CallPhase.Calling,
+            video = video,
             cameraOn = video,
             speaker = video,
-            needsPermissions = engine != null && offer == null,
+            needsPermissions = engine != null && incomingCallId == null,
         ),
     )
-    val state: StateFlow<CallUiState> = _state.asStateFlow()
+    val state: StateFlow<CallUiState> = ui.asStateFlow()
+    protected val phase: CallPhase get() = ui.value.phase
 
     private var ticker: Job? = null
     private var timeout: Job? = null
     private var closeHandled = false
-    private var logged = false
-    private var pendingIce: List<CallSignal.Ice> = emptyList()
 
-    init {
+    /** Permissions are granted: start calling, or answer. */
+    protected abstract fun onReady()
+
+    /** Tells the others that we are out, however far the call got. */
+    protected abstract fun sayGoodbye()
+
+    /** Called by subclasses once they are constructed. */
+    protected fun begin() {
         when {
             engine == null -> simulate()
-            incomingCallId != null && offer == null -> finish(sendEnd = null) // The caller already hung up.
+            incomingCallId != null && incoming == null -> finish(notify = false) // The caller already hung up.
             else -> listenForSignals()
         }
     }
 
-    private fun simulate() {
-        viewModelScope.launch {
-            delay(2600)
-            onConnected()
-        }
-    }
+    protected abstract fun simulate()
+    protected abstract fun listenForSignals()
 
-    private fun listenForSignals() {
-        val buffered = calls?.attach(callId).orEmpty()
-        viewModelScope.launch {
-            repository.callSignals.filter { it.callId == callId }.collect { signal ->
-                when (signal) {
-                    is CallSignal.Answer -> if (_state.value.phase == CallPhase.Calling) {
-                        _state.update { it.copy(phase = CallPhase.Connecting) }
-                        engine?.onRemoteSignal(signal)
-                    }
-                    is CallSignal.Ice -> engine?.onRemoteSignal(signal)
-                    is CallSignal.End -> finish(sendEnd = null)
-                    is CallSignal.Offer -> Unit
-                }
-            }
-        }
-        // Candidates that arrived while the phone was ringing; applied once the offer is accepted.
-        pendingIce = buffered
-    }
-
-    /** Result of the permission request made by the screen. */
-    fun onPermissions(granted: Boolean) {
-        _state.update { it.copy(needsPermissions = false) }
-        val e = engine ?: return
-        if (!granted) {
-            finish(sendEnd = if (offer != null) "declined" else null)
-            return
-        }
-        if (offer != null) _state.update { it.copy(phase = CallPhase.Connecting) }
-        viewModelScope.launch {
-            // TURN credentials are short-lived, so they are fetched for each call.
-            val iceServers = repository.iceServers()
-            if (_state.value.phase == CallPhase.Ended) return@launch
-            if (offer != null) {
-                e.accept(callId, conversationId, video, offer.offerSdp, iceServers)
-                pendingIce.forEach(e::onRemoteSignal)
-                pendingIce = emptyList()
-                startTimeout(CONNECT_TIMEOUT_MS)
-            } else {
-                e.startOutgoing(callId, conversationId, video, iceServers)
-                startTimeout(RING_TIMEOUT_MS)
-            }
-            _state.update { it.copy(localVideo = e.hasLocalVideo, canSwitchCamera = e.canSwitchCamera) }
-        }
+    /** Result of the permission request made by the screen. A video call works without a camera, not without a microphone. */
+    fun onPermissions(granted: Boolean, camera: Boolean = granted) {
+        ui.update { it.copy(needsPermissions = false, cameraOn = it.cameraOn && camera) }
+        if (engine == null || phase == CallPhase.Ended) return
+        if (granted) onReady() else finish()
     }
 
     /** Incoming call: the user tapped accept. Permissions are asked first. */
     fun accept() {
-        if (_state.value.phase != CallPhase.Incoming) return
-        _state.update { it.copy(needsPermissions = true) }
+        if (phase != CallPhase.Incoming) return
+        ui.update { it.copy(needsPermissions = true) }
     }
 
-    fun decline() = finish(sendEnd = "declined")
+    fun decline() = finish()
 
     /** The user hung up (or left the screen). */
-    fun end() {
-        val phase = _state.value.phase
+    fun end() = finish()
+
+    protected suspend fun openEngine(engine: CallEngine, group: Boolean) {
+        // TURN credentials are short-lived, so they are fetched for each call.
+        val iceServers = repository.iceServers()
         if (phase == CallPhase.Ended) return
-        finish(sendEnd = when (phase) {
-            CallPhase.Incoming -> "declined"
-            CallPhase.Calling -> "cancelled"
-            else -> "hangup"
-        })
+        val s = ui.value
+        engine.open(callId, conversationId, s.video, camera = s.video && s.cameraOn, iceServers = iceServers, group = group)
+        // Buttons pressed while we were waiting for the servers.
+        engine.setMuted(ui.value.muted)
+        engine.setSpeaker(ui.value.speaker)
+        updateCamera(engine)
     }
 
-    private fun startTimeout(ms: Long) {
+    private fun updateCamera(engine: CallEngine) = ui.update { it.copy(localVideo = engine.hasLocalVideo, canSwitchCamera = engine.canSwitchCamera) }
+
+    /** Gives up if nobody is connected in time. */
+    protected fun startTimeout(ms: Long) {
         timeout?.cancel()
         timeout = viewModelScope.launch {
             delay(ms)
-            if (_state.value.phase != CallPhase.Connected) finish(sendEnd = "cancelled")
+            if (phase != CallPhase.Connected) finish()
         }
     }
 
-    private fun finish(sendEnd: String?) {
-        if (_state.value.phase == CallPhase.Ended) return
+    protected fun markConnected() {
+        if (phase == CallPhase.Connected || phase == CallPhase.Ended) return
+        timeout?.cancel()
+        ui.update { it.copy(phase = CallPhase.Connected) }
+        ticker = viewModelScope.launch {
+            while (true) {
+                delay(1000)
+                ui.update { it.copy(seconds = it.seconds + 1) }
+            }
+        }
+    }
+
+    /** @param notify false when the other side ended the call, so there is nobody to tell. */
+    protected fun finish(notify: Boolean = true, full: Boolean = false) {
+        if (phase == CallPhase.Ended) return
         ticker?.cancel()
         timeout?.cancel()
-        if (engine != null && sendEnd != null) repository.sendCallSignal(CallSignal.End(callId, sendEnd))
+        if (engine != null && notify) sayGoodbye()
+        ui.update { it.copy(phase = CallPhase.Ended, full = full, needsPermissions = false) }
         engine?.release()
         calls?.detach(callId)
-        if (!logged) {
-            logged = true
-            repository.logCall(conversationId, video, _state.value.seconds)
-        }
-        _state.update { it.copy(phase = CallPhase.Ended) }
+        repository.logCall(conversationId, ui.value.video, ui.value.seconds)
     }
 
     /** True exactly once after the call ended, so the screen navigates back a single time. */
     fun consumeEnded(): Boolean {
-        if (_state.value.phase != CallPhase.Ended || closeHandled) return false
+        if (phase != CallPhase.Ended || closeHandled) return false
         closeHandled = true
         return true
     }
 
     fun toggleMute() {
-        _state.update { it.copy(muted = !it.muted) }
-        engine?.setMuted(_state.value.muted)
+        ui.update { it.copy(muted = !it.muted) }
+        engine?.setMuted(ui.value.muted)
     }
 
     fun toggleSpeaker() {
-        _state.update { it.copy(speaker = !it.speaker) }
-        engine?.setSpeaker(_state.value.speaker)
+        ui.update { it.copy(speaker = !it.speaker) }
+        engine?.setSpeaker(ui.value.speaker)
     }
 
     fun toggleCamera() {
-        _state.update { it.copy(cameraOn = !it.cameraOn) }
-        engine?.setCameraEnabled(_state.value.cameraOn)
+        ui.update { it.copy(cameraOn = !it.cameraOn) }
+        val e = engine ?: return
+        e.setCameraEnabled(ui.value.cameraOn)
+        updateCamera(e)
     }
 
     fun switchCamera() {
-        if (_state.value.cameraOn) engine?.switchCamera()
+        if (ui.value.cameraOn) engine?.switchCamera()
     }
-
-    // CallEngineListener (main thread)
 
     override fun onLocalSignal(signal: CallSignal) = repository.sendCallSignal(signal)
 
-    override fun onConnected() {
-        if (_state.value.phase == CallPhase.Connected || _state.value.phase == CallPhase.Ended) return
-        timeout?.cancel()
-        _state.update { it.copy(phase = CallPhase.Connected) }
-        ticker = viewModelScope.launch {
-            while (true) {
-                delay(1000)
-                _state.update { it.copy(seconds = it.seconds + 1) }
+    override fun onCleared() = end()
+
+    protected companion object {
+        const val RING_TIMEOUT_MS = 45_000L
+    }
+}
+
+/**
+ * Drives a 1-1 call: one offer, one answer, one connection.
+ *
+ * @param incomingCallId set when the screen was opened for an incoming call.
+ */
+class CallViewModel(
+    repository: ChatRepository,
+    conversationId: String,
+    video: Boolean,
+    calls: CallManager? = null,
+    incomingCallId: String? = null,
+) : BaseCallViewModel(repository, conversationId, video, calls, incomingCallId) {
+
+    /** Candidates that arrived while the phone was ringing; applied once the offer is accepted. */
+    private var pendingIce: List<CallSignal.Ice> = emptyList()
+    private var failed = false
+
+    init {
+        begin()
+    }
+
+    override fun simulate() {
+        viewModelScope.launch {
+            delay(2600)
+            markConnected()
+        }
+    }
+
+    override fun listenForSignals() {
+        pendingIce = calls?.attach(callId).orEmpty()
+        viewModelScope.launch {
+            repository.callSignals.filter { it.callId == callId }.collect { signal ->
+                when (signal) {
+                    is CallSignal.Answer -> if (phase == CallPhase.Calling) {
+                        ui.update { it.copy(phase = CallPhase.Connecting) }
+                        engine?.onRemoteSignal(signal)
+                        startTimeout(CONNECT_TIMEOUT_MS)
+                    }
+                    // More candidates while it is still ringing.
+                    is CallSignal.Ice -> if (phase == CallPhase.Incoming) pendingIce = pendingIce + signal else engine?.onRemoteSignal(signal)
+                    is CallSignal.End -> finish(notify = false)
+                    else -> Unit
+                }
             }
         }
     }
 
-    override fun onFailed() = finish(sendEnd = "failed")
+    override fun onReady() {
+        val e = engine ?: return
+        if (incoming == null) {
+            viewModelScope.launch {
+                openEngine(e, group = false)
+                if (phase == CallPhase.Ended) return@launch
+                e.connect()
+                startTimeout(RING_TIMEOUT_MS)
+            }
+            return
+        }
+        viewModelScope.launch {
+            openEngine(e, group = false)
+            if (phase == CallPhase.Ended) return@launch
+            e.onRemoteSignal(CallSignal.Offer(callId, conversationId, incoming.video, incoming.offerSdp, incoming.fromUserId))
+            pendingIce.forEach(e::onRemoteSignal)
+            pendingIce = emptyList()
+            ui.update { it.copy(phase = CallPhase.Connecting) }
+            startTimeout(CONNECT_TIMEOUT_MS)
+        }
+    }
 
-    override fun onRemoteVideo(available: Boolean) = _state.update { it.copy(remoteVideo = available) }
+    override fun sayGoodbye() {
+        val reason = when {
+            failed -> "failed"
+            phase == CallPhase.Incoming -> "declined"
+            phase == CallPhase.Calling -> "cancelled"
+            else -> "hangup"
+        }
+        repository.sendCallSignal(CallSignal.End(callId, reason))
+    }
 
-    override fun onCleared() = end()
+    override fun onConnected(peerId: String) = markConnected()
+
+    override fun onFailed(peerId: String) {
+        failed = true
+        finish()
+    }
+
+    override fun onRemoteVideo(peerId: String, available: Boolean) = ui.update { it.copy(remoteVideo = available) }
 
     private companion object {
-        const val RING_TIMEOUT_MS = 45_000L
         const val CONNECT_TIMEOUT_MS = 25_000L
     }
 }

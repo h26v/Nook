@@ -25,10 +25,12 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.delay
 import vn.ltdd.nook.data.ChatRepository
 import vn.ltdd.nook.ui.screens.AuthScreen
+import vn.ltdd.nook.ui.screens.BaseCallViewModel
 import vn.ltdd.nook.ui.screens.CallScreen
 import vn.ltdd.nook.ui.screens.CallViewModel
 import vn.ltdd.nook.ui.screens.EditProfileScreen
 import vn.ltdd.nook.ui.screens.EditProfileViewModel
+import vn.ltdd.nook.ui.screens.GroupCallViewModel
 import vn.ltdd.nook.ui.screens.GroupMembersScreen
 import vn.ltdd.nook.ui.screens.GroupMembersViewModel
 import vn.ltdd.nook.ui.screens.HomeScreen
@@ -98,10 +100,16 @@ fun NookRoot(repository: ChatRepository) {
                     GroupMembersScreen(vm, onBack = { app.back() }, onAdded = { if (app.stack.value.last() == screen) app.back() })
                 }
                 is Screen.Call -> {
-                    val vm: CallViewModel = viewModel(key = "call-${screen.id}") {
-                        CallViewModel(repository, screen.conversationId, screen.video, services.calls, screen.incomingCallId)
+                    val vm: BaseCallViewModel = if (screen.group) {
+                        viewModel<GroupCallViewModel>(key = "call-${screen.id}") {
+                            GroupCallViewModel(repository, screen.conversationId, screen.video, services.calls, screen.incomingCallId)
+                        }
+                    } else {
+                        viewModel<CallViewModel>(key = "call-${screen.id}") {
+                            CallViewModel(repository, screen.conversationId, screen.video, services.calls, screen.incomingCallId)
+                        }
                     }
-                    CallScreen(vm, repository, onEnd = { app.back() })
+                    CallScreen(vm, repository, group = screen.group, onEnd = { app.back() })
                 }
                 Screen.EditProfile -> {
                     val vm: EditProfileViewModel = viewModel(key = "editProfile") { EditProfileViewModel(repository) }

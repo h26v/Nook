@@ -134,7 +134,7 @@ private fun ChatPane(id: String, app: AppViewModel, repository: ChatRepository, 
         viewModel = vm,
         showBack = showBack,
         onBack = app::closeChat,
-        onCall = { video -> app.navigate(Screen.Call(id, video)) },
+        onCall = { video -> app.startCall(id, video) },
         onOpenMembers = { app.navigate(Screen.GroupMembers(id)) },
     )
 }
@@ -202,7 +202,7 @@ private fun TabPane(
                 conversations = conversations,
                 users = users,
                 meId = me?.id ?: "me",
-                onCall = { id, video -> app.navigate(Screen.Call(id, video)) },
+                onCall = app::startCall,
                 bottomPadding = bottomPadding,
             )
             else -> {

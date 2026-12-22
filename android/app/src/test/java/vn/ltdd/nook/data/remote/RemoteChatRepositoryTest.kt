@@ -7,6 +7,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonElement
@@ -15,6 +16,9 @@ import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
 import okhttp3.OkHttpClient
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -34,7 +38,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * Runs [RemoteChatRepository] against a MockWebServer that speaks the API contract.
- * The WebSocket is off; pushed events are fed straight into [RemoteChatRepository.handle].
+ * The WebSocket is off unless a test is about it; pushed events are fed straight into [RemoteChatRepository.handle].
  */
 class RemoteChatRepositoryTest {
     private val server = MockWebServer()
@@ -74,13 +78,13 @@ class RemoteChatRepositoryTest {
         server.close()
     }
 
-    private fun repo(tokens: TokenStore = MemoryTokenStore()) = RemoteChatRepository(
+    private fun repo(tokens: TokenStore = MemoryTokenStore(), socket: Boolean = false) = RemoteChatRepository(
         baseUrl = server.url("/").toString(),
         tokens = tokens,
         scope = scope,
         base = OkHttpClient.Builder().readTimeout(5, TimeUnit.SECONDS).build(),
         newClientId = { "client-1" },
-        useSocket = false,
+        useSocket = socket,
     )
 
     private suspend fun eventually(check: () -> Boolean) = withTimeout(5_000) {
@@ -500,5 +504,72 @@ class RemoteChatRepositoryTest {
         delay(50)
         repo.handle(frame("call.offer", """{"callId":"k1","conversationId":"c1","video":true,"sdp":"v=0","fromUserId":"u8"}"""))
         assertEquals(CallSignal.Offer("k1", "c1", true, "v=0", "u8"), signal.await())
+    }
+
+    @Test
+    fun `group call frames become signals that name the other participant`() = runBlocking {
+        val repo = repo()
+        repo.signIn("0901234567", "123456")
+        val signals = mutableListOf<CallSignal>()
+        val job = scope.launch { repo.callSignals.collect { signals += it } }
+        delay(50)
+        repo.handle(frame("call.ring", """{"callId":"k1","conversationId":"c1","video":true,"fromUserId":"u8"}"""))
+        repo.handle(frame("call.participants", """{"callId":"k1","requestId":"r1","conversationId":"c1","video":true,"userIds":["u8"]}"""))
+        repo.handle(frame("call.joined", """{"callId":"k1","userId":"u9"}"""))
+        repo.handle(frame("call.offer", """{"callId":"k1","conversationId":"c1","video":true,"sdp":"v=0","fromUserId":"u9","toUserId":"me"}"""))
+        repo.handle(frame("call.ice", """{"callId":"k1","candidate":{"sdpMid":"0","sdpMLineIndex":0,"candidate":"x"},"fromUserId":"u9","toUserId":"me"}"""))
+        repo.handle(frame("call.left", """{"callId":"k1","userId":"u9"}"""))
+        delay(50)
+        job.cancel()
+        assertEquals(
+            listOf(
+                CallSignal.Ring("k1", "c1", true, "u8"),
+                CallSignal.Participants("k1", "r1", "c1", true, listOf("u8")),
+                CallSignal.Joined("k1", "u9"),
+                CallSignal.Offer("k1", "c1", true, "v=0", "u9", peerId = "u9"),
+                CallSignal.Ice("k1", "0", 0, "x", peerId = "u9"),
+                CallSignal.Left("k1", "u9"),
+            ),
+            signals,
+        )
+    }
+
+    @Test
+    fun `a group call is joined again when the connection comes back`() = runBlocking {
+        val received = CopyOnWriteArrayList<Frame>()
+        val sockets = CopyOnWriteArrayList<WebSocket>()
+        routes["GET /ws"] = {
+            MockResponse.Builder().webSocketUpgrade(object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {
+                    sockets += webSocket
+                }
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    val frame = ApiJson.decodeFromString(Frame.serializer(), text)
+                    if (!frame.type.startsWith("call.")) return
+                    received += frame
+                    // A call was already running there, so joining "new" lands in "live".
+                    webSocket.send("""{"type":"call.participants","data":{"callId":"live","requestId":"new","conversationId":"g1","video":false,"userIds":["u8"]}}""")
+                }
+            }).build()
+        }
+        val repo = repo(socket = true)
+        repo.signIn("0901234567", "123456")
+        eventually { sockets.size == 1 }
+        val joined = scope.async { repo.callSignals.first { it is CallSignal.Participants } }
+        delay(50)
+        repo.sendCallSignal(CallSignal.Join("new", "g1", false))
+        joined.await()
+
+        sockets.single().close(1001, "restart")
+        eventually { received.size == 2 }
+        val events = received.map { ApiJson.decodeFromJsonElement(CallJoinEvent.serializer(), it.data) }
+        assertEquals(listOf(CallJoinEvent("new", "g1", false), CallJoinEvent("live", "g1", false, rejoin = true)), events)
+
+        repo.sendCallSignal(CallSignal.Leave("live"))
+        eventually { received.last().type == "call.leave" }
+        sockets.last().close(1001, "restart")
+        eventually { sockets.size == 3 }
+        delay(200)
+        assertEquals("Not joined again after leaving", 3, received.size)
     }
 }

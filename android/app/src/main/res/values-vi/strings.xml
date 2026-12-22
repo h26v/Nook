@@ -152,6 +152,10 @@
     <string name="call_decline">Từ chối</string>
     <string name="call_connecting">Đang kết nối</string>
     <string name="call_ended">Cuộc gọi đã kết thúc</string>
+    <string name="call_group_from">%1$s đang gọi</string>
+    <string name="call_you">Bạn</string>
+    <string name="call_waiting">Đang chờ mọi người tham gia</string>
+    <string name="call_full">Cuộc gọi đã đủ người</string>
     <string name="no_camera_app">Máy không có ứng dụng chụp ảnh</string>
     <string name="not_sent_retry">Chưa gửi được · Chạm để gửi lại</string>
     <string name="inbox_empty_title">Chưa có cuộc trò chuyện nào</string>

@@ -1,12 +1,7 @@
 package vn.ltdd.nook.ui
 
-import android.content.Context
-import android.view.View
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -22,65 +17,15 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import vn.ltdd.nook.call.CallEngine
-import vn.ltdd.nook.call.CallEngineListener
 import vn.ltdd.nook.call.CallManager
-import vn.ltdd.nook.call.VideoSurfaces
 import vn.ltdd.nook.data.Attachment
 import vn.ltdd.nook.data.CallSignal
-import vn.ltdd.nook.data.ChatRepository
 import vn.ltdd.nook.data.FakeChatRepository
-import vn.ltdd.nook.data.IceServer
 import vn.ltdd.nook.data.MessageBody
 import vn.ltdd.nook.media.AttachmentSource
 import vn.ltdd.nook.ui.screens.CallPhase
 import vn.ltdd.nook.ui.screens.CallViewModel
 import vn.ltdd.nook.ui.screens.ChatViewModel
-
-/** A [FakeChatRepository] that pretends to support real calls and records the signals it is asked to send. */
-private class SignalingRepo(scope: CoroutineScope, private val delegate: FakeChatRepository = FakeChatRepository(scope, simulateReplies = false)) :
-    ChatRepository by delegate {
-    val sent = mutableListOf<CallSignal>()
-    val incoming = MutableSharedFlow<CallSignal>(extraBufferCapacity = 16)
-    override val callSignals: SharedFlow<CallSignal> get() = incoming
-    override val supportsRealCalls: Boolean = true
-    override fun sendCallSignal(signal: CallSignal) {
-        sent += signal
-    }
-    override suspend fun iceServers(): List<IceServer> = listOf(TURN)
-
-    companion object {
-        val TURN = IceServer(listOf("turn:203.0.113.5:3478"), "123:u", "pw")
-    }
-}
-
-private class FakeEngine(val listener: CallEngineListener) : CallEngine {
-    val calls = mutableListOf<String>()
-    var iceServers: List<IceServer>? = null
-    override fun startOutgoing(callId: String, conversationId: String, video: Boolean, iceServers: List<IceServer>) {
-        calls += "start"
-        this.iceServers = iceServers
-        listener.onLocalSignal(CallSignal.Offer(callId, conversationId, video, "offer-sdp"))
-    }
-    override fun accept(callId: String, conversationId: String, video: Boolean, offerSdp: String, iceServers: List<IceServer>) {
-        calls += "accept:$offerSdp"
-        this.iceServers = iceServers
-        listener.onLocalSignal(CallSignal.Answer(callId, conversationId, video, "answer-sdp"))
-    }
-    override fun onRemoteSignal(signal: CallSignal) {
-        calls += "remote:" + signal::class.simpleName
-    }
-    override fun setMuted(muted: Boolean) { calls += "muted:$muted" }
-    override fun setSpeaker(on: Boolean) = Unit
-    override fun setCameraEnabled(enabled: Boolean) = Unit
-    override val video: VideoSurfaces = object : VideoSurfaces {
-        override fun createView(context: Context, local: Boolean): View = throw UnsupportedOperationException()
-        override fun releaseView(view: View) = Unit
-    }
-    override val hasLocalVideo: Boolean = true
-    override fun switchCamera() { calls += "switch" }
-    override val canSwitchCamera: Boolean = true
-    override fun release() { calls += "release" }
-}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class CallAndMediaViewModelTest {
@@ -124,7 +69,7 @@ class CallAndMediaViewModelTest {
 
         repo.incoming.emit(CallSignal.Answer(offer.callId, "c1", true, "answer"))
         assertEquals(CallPhase.Connecting, vm.state.value.phase)
-        engine!!.listener.onConnected()
+        engine!!.listener.onConnected(CallEngine.ONLY_PEER)
         assertEquals(CallPhase.Connected, vm.state.value.phase)
 
         repo.incoming.emit(CallSignal.End(offer.callId, "hangup"))
@@ -167,7 +112,7 @@ class CallAndMediaViewModelTest {
         vm.accept()
         assertTrue(vm.state.value.needsPermissions)
         vm.onPermissions(true)
-        assertEquals(listOf("accept:remote-offer", "remote:Ice"), engine!!.calls)
+        assertEquals(listOf("open", "answer:", "ice:"), engine!!.calls.filterNot { it.startsWith("muted") })
         assertEquals(listOf(SignalingRepo.TURN), engine!!.iceServers)
         assertTrue(repo.sent.single() is CallSignal.Answer)
     }
@@ -193,6 +138,23 @@ class CallAndMediaViewModelTest {
         // The first caller hangs up before we answer: the ringing stops.
         repo.incoming.emit(CallSignal.End("k1", "cancelled"))
         assertNull(manager.incoming.value)
+    }
+
+    @Test
+    fun `a video call goes on without the camera but not without the microphone`() = runTest(dispatcher) {
+        val repo = SignalingRepo(backgroundScope)
+        var engine: FakeEngine? = null
+        val manager = CallManager(repo, backgroundScope) { l -> FakeEngine(l).also { engine = it } }
+        val vm = CallViewModel(repo, "c1", video = true, calls = manager)
+        vm.onPermissions(granted = true, camera = false)
+        assertEquals(false, engine!!.camera)
+        assertFalse(vm.state.value.cameraOn)
+        assertTrue((repo.sent.single() as CallSignal.Offer).video)
+        vm.end()
+
+        val refused = CallViewModel(repo, "c1", video = true, calls = manager)
+        refused.onPermissions(granted = false, camera = true)
+        assertEquals(CallPhase.Ended, refused.state.value.phase)
     }
 
     @Test

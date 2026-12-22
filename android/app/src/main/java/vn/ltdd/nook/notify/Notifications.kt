@@ -138,7 +138,8 @@ class BackgroundNotifier(
                         manager.cancel(CALL_ID)
                     } else if (!_foreground.value && prefs.enabled.value) {
                         val caller = repository.users.value[call.fromUserId]?.name ?: app.getString(R.string.app_name)
-                        showIncomingCall(call.callId, caller, call.video)
+                        val group = if (call.group) repository.conversations.value.firstOrNull { it.id == call.conversationId }?.title.orEmpty() else ""
+                        showIncomingCall(call.callId, caller, group, call.video)
                     }
                 }
             }
@@ -202,7 +203,7 @@ class BackgroundNotifier(
     }
 
     @SuppressLint("MissingPermission") // checked by canPost()
-    private fun showIncomingCall(callId: String, caller: String, video: Boolean) {
+    private fun showIncomingCall(callId: String, caller: String, group: String, video: Boolean) {
         if (!canPost()) return
         val open = PendingIntent.getActivity(
             app,
@@ -216,11 +217,14 @@ class BackgroundNotifier(
             Intent(app, CallActionReceiver::class.java).setAction(CallActionReceiver.ACTION_DECLINE).putExtra(CallActionReceiver.EXTRA_CALL_ID, callId),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val person = Person.Builder().setName(caller).setImportant(true).build()
+        // The call style shows the person's name large, so for a group that is the group, and the text says who calls.
+        val name = group.ifEmpty { caller }
+        val text = app.getString(if (video) R.string.call_incoming_video else R.string.call_incoming_voice)
+        val person = Person.Builder().setName(name).setImportant(true).build()
         val notification = NotificationCompat.Builder(app, CHANNEL_CALLS)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(caller)
-            .setContentText(app.getString(if (video) R.string.call_incoming_video else R.string.call_incoming_voice))
+            .setContentTitle(name)
+            .setContentText(if (group.isEmpty()) text else app.getString(R.string.call_group_from, caller))
             .setStyle(NotificationCompat.CallStyle.forIncomingCall(person, decline, open).setIsVideo(video))
             .setCategory(NotificationCompat.CATEGORY_CALL)
             .setPriority(NotificationCompat.PRIORITY_MAX)

@@ -28,6 +28,7 @@ sealed interface Screen {
     data class Call(
         val conversationId: String,
         val video: Boolean,
+        val group: Boolean = false,
         val incomingCallId: String? = null,
         val id: String = java.util.UUID.randomUUID().toString(),
     ) : Screen
@@ -73,13 +74,19 @@ class AppViewModel(private val repository: ChatRepository, private val calls: Ca
                 manager.incoming.collect { call ->
                     if (call == null || repository.currentUser.value == null) return@collect
                     if (_stack.value.any { it is Screen.Call }) return@collect
-                    navigate(Screen.Call(call.conversationId, call.video, call.callId))
+                    navigate(Screen.Call(call.conversationId, call.video, call.group, call.callId))
                 }
             }
         }
     }
 
     fun navigate(screen: Screen) = _stack.update { it + screen }
+
+    /** Calls everyone in the conversation, or joins the group call that is already running there. */
+    fun startCall(conversationId: String, video: Boolean) {
+        val group = repository.conversations.value.firstOrNull { it.id == conversationId }?.isGroup == true
+        navigate(Screen.Call(conversationId, video, group))
+    }
 
     fun replaceTop(screen: Screen) = _stack.update { it.dropLast(1) + screen }
 
