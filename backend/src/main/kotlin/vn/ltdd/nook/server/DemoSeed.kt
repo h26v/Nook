@@ -18,13 +18,14 @@ class DemoSeed(private val db: Db, private val service: ChatService) {
         if (exists) return
 
         val people = listOf(
+            // Usernames are made from the names: hoangduong, nguyenminhanh, tranbaongoc, ...
             Triple("Hoàng Dương", DEMO_PHONE, "Android dev, thích cà phê sữa đá."),
             Triple("Nguyễn Minh Anh", "+84912345678", "Đang chạy deadline"),
             Triple("Trần Bảo Ngọc", "+84987654321", "Thiết kế giao diện"),
             Triple("Lê Quốc Huy", "+84933221100", "Back end, Ktor, Postgres"),
             Triple("Phạm Thu Hà", "+84977001122", ""),
             Triple("Võ Gia Bảo", "+84966554433", "Tester bất đắc dĩ"),
-            // Not a contact of the demo account: used to demo "add a user by phone number".
+            // Not a contact of the demo account: used to demo "add a user by phone number or username".
             Triple("Hồ Ngọc Trâm", "+84888999000", "Mới dùng Nook"),
         ).map { (name, phone, bio) ->
             val user = service.signUp(name, phone, PASSWORD)

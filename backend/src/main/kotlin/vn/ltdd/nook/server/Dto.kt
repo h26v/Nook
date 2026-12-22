@@ -23,6 +23,8 @@ data class UserDto(
     val bio: String,
     val avatarUrl: String? = null,
     val online: Boolean,
+    /** Without the leading "@". */
+    val username: String = "",
 )
 
 @Serializable
@@ -78,12 +80,12 @@ data class CallLogDto(
 
 // ---- Requests and responses ----
 
-@Serializable data class SignUpRequest(val name: String, val phone: String, val password: String)
+@Serializable data class SignUpRequest(val name: String, val phone: String, val password: String, val username: String? = null)
 @Serializable data class SignInRequest(val phone: String, val password: String)
 @Serializable data class RefreshRequest(val refreshToken: String)
 @Serializable data class AuthResponse(val accessToken: String, val refreshToken: String, val user: UserDto)
 @Serializable data class TokenPair(val accessToken: String, val refreshToken: String)
-@Serializable data class UpdateProfileRequest(val name: String? = null, val bio: String? = null)
+@Serializable data class UpdateProfileRequest(val name: String? = null, val bio: String? = null, val username: String? = null)
 @Serializable data class ChangePasswordRequest(val currentPassword: String, val newPassword: String)
 @Serializable data class AddContactRequest(val userId: String)
 @Serializable data class DirectRequest(val userId: String)

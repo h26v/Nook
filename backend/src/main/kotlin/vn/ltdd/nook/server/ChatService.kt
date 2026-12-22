@@ -12,6 +12,7 @@ import org.jetbrains.exposed.v1.core.less
 import org.jetbrains.exposed.v1.core.neq
 import org.jetbrains.exposed.v1.jdbc.JdbcTransaction
 import org.jetbrains.exposed.v1.jdbc.insert
+import org.jetbrains.exposed.v1.exceptions.ExposedSQLException
 import org.jetbrains.exposed.v1.jdbc.insertIgnore
 import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
@@ -33,13 +34,15 @@ class ChatService(
 
     // ---------------------------------------------------------------- users and auth
 
-    suspend fun signUp(name: String, phone: String, password: String): UserDto {
+    /** @param username chosen by the user; blank or null (older apps) means one is made from the name. */
+    suspend fun signUp(name: String, phone: String, password: String, username: String? = null): UserDto {
         val e164 = PhoneNumbers.normalizeVn(phone) ?: throw ApiException(400, "invalid_phone")
         val cleanName = name.trim()
         if (cleanName.isEmpty() || cleanName.length > 80) throw ApiException(400, "invalid_name")
         if (password.length < 6) throw ApiException(400, "weak_password")
         val hash = Passwords.hash(password)
-        return db.query {
+        return uniqueUser {
+        val chosen = username?.takeIf(String::isNotBlank)?.let { Usernames.normalize(it) ?: throw ApiException(400, "invalid_username") }
             if (Users.selectAll().where { Users.phone eq e164 }.any()) throw ApiException(409, "phone_taken")
             val id = UUID.randomUUID()
             Users.insert {
@@ -48,6 +51,7 @@ class ChatService(
                 it[Users.phone] = e164
                 it[Users.passwordHash] = hash
                 it[Users.bio] = ""
+                it[Users.username] = if (chosen == null) freeUsername(cleanName) else requireFree(chosen, id)
                 it[Users.createdAt] = now()
             }
             userById(id)!!
@@ -63,15 +67,17 @@ class ChatService(
 
     suspend fun user(id: UUID): UserDto = db.query { userById(id) } ?: throw ApiException(404, "not_found")
 
-    suspend fun updateProfile(id: UUID, name: String?, bio: String?): UserDto = db.query {
+    suspend fun updateProfile(id: UUID, name: String?, bio: String?, username: String? = null): UserDto = uniqueUser {
         val cleanName = name?.trim()
         if (cleanName != null && (cleanName.isEmpty() || cleanName.length > 80)) throw ApiException(400, "invalid_name")
         val cleanBio = bio?.trim()?.take(160)
         Users.update({ Users.id eq id }) { row ->
             cleanName?.let { row[Users.name] = it }
+        val cleanUsername = username?.let { requireFree(Usernames.normalize(it) ?: throw ApiException(400, "invalid_username"), id) }
             cleanBio?.let { row[Users.bio] = it }
         }
         userById(id) ?: throw ApiException(404, "not_found")
+            cleanUsername?.let { row[Users.username] = it }
     }
 
     /**
@@ -94,6 +100,11 @@ class ChatService(
 
     suspend fun contacts(owner: UUID): List<UserDto> = db.query {
         val ids = Contacts.select(Contacts.contactId).where { Contacts.ownerId eq owner }.map { it[Contacts.contactId] }
+    suspend fun lookupUsername(username: String): UserDto {
+        val clean = Usernames.normalize(username) ?: throw ApiException(400, "invalid_username")
+        return db.query { Users.selectAll().where { Users.username eq clean }.singleOrNull()?.toUser() } ?: throw ApiException(404, "not_found")
+    }
+
         if (ids.isEmpty()) emptyList() else Users.selectAll().where { Users.id inList ids }.orderBy(Users.name).map { it.toUser() }
     }
 
@@ -402,8 +413,32 @@ class ChatService(
             unread = unread,
             lastMessage = last,
             createdAt = conv[Conversations.createdAt],
+        username = this[Users.username],
         )
     }
+    /** Runs a write on `users`. The unique constraints settle two people claiming the same value at once. */
+    private suspend fun uniqueUser(block: JdbcTransaction.() -> UserDto): UserDto = try {
+        db.query(block)
+    } catch (e: ExposedSQLException) {
+        if (e.sqlState != UNIQUE_VIOLATION) throw e
+        throw ApiException(409, if (e.message.orEmpty().contains("users_username_key")) "username_taken" else "phone_taken")
+    }
+
+    private fun JdbcTransaction.requireFree(username: String, owner: UUID): String {
+        if (Users.selectAll().where { (Users.username eq username) and (Users.id neq owner) }.any()) throw ApiException(409, "username_taken")
+        return username
+    }
+
+    /** A username made from [name], numbered when it is taken. */
+    private fun JdbcTransaction.freeUsername(name: String): String {
+        val base = Usernames.baseFor(name)
+        return generateSequence(1) { it + 1 }.map { if (it == 1) base else "$base$it" }
+            .first { candidate -> Users.selectAll().where { Users.username eq candidate }.empty() }
+    }
+
+    private fun JdbcTransaction.isGroupInternal(conversationId: UUID): Boolean =
+        Conversations.select(Conversations.isGroup).where { Conversations.id eq conversationId }.singleOrNull()?.get(Conversations.isGroup) == true
+
 
     /** "seen" once any member other than the sender has read up to this message. */
     private fun ResultRow.toMessage(reads: Map<UUID, Long>): MessageDto {
@@ -428,3 +463,8 @@ class ChatService(
         )
     }
 }
+
+    private companion object {
+        /** PostgreSQL's SQLSTATE for a broken unique constraint. */
+        const val UNIQUE_VIOLATION = "23505"
+    }

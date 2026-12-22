@@ -16,6 +16,7 @@ object Users : Table("users") {
     val id = javaUUID("id")
     val name = varchar("name", 80)
     val phone = varchar("phone", 16)
+    val username = varchar("username", 20)
     val passwordHash = varchar("password_hash", 100)
     val bio = varchar("bio", 160)
     val avatarUrl = text("avatar_url").nullable()

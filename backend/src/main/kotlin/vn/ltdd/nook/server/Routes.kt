@@ -28,7 +28,7 @@ fun Route.apiRoutes(config: AppConfig, service: ChatService, tokens: Tokens, rea
     route("/auth") {
         post("/signup") {
             val req = call.receive<SignUpRequest>()
-            val user = service.signUp(req.name, req.phone, req.password)
+            val user = service.signUp(req.name, req.phone, req.password, req.username)
             call.respond(HttpStatusCode.Created, authResponse(tokens, user))
         }
         post("/signin") {
@@ -48,7 +48,7 @@ fun Route.apiRoutes(config: AppConfig, service: ChatService, tokens: Tokens, rea
         get("/me") { call.respond(service.user(call.userId())) }
         patch("/me") {
             val req = call.receive<UpdateProfileRequest>()
-            call.respond(service.updateProfile(call.userId(), req.name, req.bio))
+            call.respond(service.updateProfile(call.userId(), req.name, req.bio, req.username))
         }
         post("/me/password") {
             val req = call.receive<ChangePasswordRequest>()
@@ -57,8 +57,13 @@ fun Route.apiRoutes(config: AppConfig, service: ChatService, tokens: Tokens, rea
         }
 
         get("/users/lookup") {
-            val phone = call.request.queryParameters["phone"] ?: throw ApiException(400, "invalid_phone")
-            call.respond(service.lookup(phone))
+            val username = call.request.queryParameters["username"]
+            if (username != null) {
+                call.respond(service.lookupUsername(username))
+            } else {
+                val phone = call.request.queryParameters["phone"] ?: throw ApiException(400, "invalid_phone")
+                call.respond(service.lookup(phone))
+            }
         }
         // Not in contract v0: everyone the user shares a conversation with, so group members have names.
         get("/users/known") { call.respond(service.knownUsers(call.userId())) }

@@ -26,6 +26,17 @@ object TestDb {
     val db: Db by lazy { Db(DatabaseConfig(container.jdbcUrl, container.username, container.password)) }
 
     suspend fun reset() = db.query {
+    /** An extra, empty database without any tables, for testing migrations. */
+    fun emptyDatabase(name: String): DatabaseConfig {
+        container.createConnection("").use { c ->
+            c.createStatement().use {
+                it.execute("DROP DATABASE IF EXISTS $name WITH (FORCE)")
+                it.execute("CREATE DATABASE $name")
+            }
+        }
+        return DatabaseConfig(container.jdbcUrl.replace("/${container.databaseName}", "/$name"), container.username, container.password)
+    }
+
         TransactionManager.current().exec(
             "TRUNCATE call_logs, message_reads, messages, conversation_members, conversations, contacts, users RESTART IDENTITY CASCADE",
         )
@@ -67,8 +78,8 @@ fun HttpRequestBuilder.json(body: Any) {
 /** A signed-in test user. */
 data class Session(val user: UserDto, val token: String, val refreshToken: String)
 
-suspend fun HttpClient.signUp(name: String, phone: String, password: String = "secret1"): Session {
-    val res: AuthResponse = post("/auth/signup") { json(SignUpRequest(name, phone, password)) }.body()
+suspend fun HttpClient.signUp(name: String, phone: String, password: String = "secret1", username: String? = null): Session {
+    val res: AuthResponse = post("/auth/signup") { json(SignUpRequest(name, phone, password, username)) }.body()
     return Session(res.user, res.accessToken, res.refreshToken)
 }
 
