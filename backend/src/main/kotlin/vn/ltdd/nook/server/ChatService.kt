@@ -2,6 +2,7 @@ package vn.ltdd.nook.server
 
 import org.jetbrains.exposed.v1.core.JoinType
 import org.jetbrains.exposed.v1.core.LikePattern
+import org.jetbrains.exposed.v1.core.Op
 import org.jetbrains.exposed.v1.core.ResultRow
 import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.and
@@ -14,8 +15,10 @@ import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.less
 import org.jetbrains.exposed.v1.core.like
 import org.jetbrains.exposed.v1.core.neq
+import org.jetbrains.exposed.v1.core.notInSubQuery
 import org.jetbrains.exposed.v1.exceptions.ExposedSQLException
 import org.jetbrains.exposed.v1.jdbc.JdbcTransaction
+import org.jetbrains.exposed.v1.jdbc.deleteWhere
 import org.jetbrains.exposed.v1.jdbc.insert
 import org.jetbrains.exposed.v1.jdbc.insertIgnore
 import org.jetbrains.exposed.v1.jdbc.select
@@ -137,13 +140,16 @@ class ChatService(
         addContactEdge(owner, contact, knowsPhone = phone != null && phone == person.phone)
     }
 
-    /** Users that [userId] shares a conversation with, so the app can show names and avatars of group members. */
+    /** Users that [userId] shares or shared a conversation with, so the app can show names and avatars of group members. */
     suspend fun knownUsers(userId: UUID): List<UserDto> = db.query {
         val convIds = memberConversationIds(userId)
         val memberIds = if (convIds.isEmpty()) emptyList() else
             ConversationMembers.select(ConversationMembers.userId).where { ConversationMembers.conversationId inList convIds }.map { it[ConversationMembers.userId] }
+        // People who left a group still have messages in it.
+        val senderIds = if (convIds.isEmpty()) emptyList() else
+            Messages.select(Messages.senderId).withDistinct().where { Messages.conversationId inList convIds }.map { it[Messages.senderId] }
         val contactIds = Contacts.select(Contacts.contactId).where { Contacts.ownerId eq userId }.map { it[Contacts.contactId] }
-        val all = (memberIds + contactIds + userId).distinct()
+        val all = (memberIds + senderIds + contactIds + userId).distinct()
         Users.selectAll().where { Users.id inList all }.map { it.toUser(knownPhones(userId)) }
     }
 
@@ -182,8 +188,7 @@ class ChatService(
     }
 
     suspend fun createGroup(me: UUID, title: String, memberIds: List<UUID>): ConversationDto = db.query {
-        val cleanTitle = title.trim()
-        if (cleanTitle.isEmpty() || cleanTitle.length > 48) throw ApiException(400, "invalid_title")
+        val cleanTitle = validTitle(title)
         val others = memberIds.distinct().filter { it != me }
         if (others.size < 2) throw ApiException(400, "too_few_members")
         val found = Users.select(Users.id).where { Users.id inList others }.count()
@@ -195,6 +200,7 @@ class ChatService(
             it[Conversations.title] = cleanTitle
             it[directKey] = null
             it[createdBy] = me
+            it[ownerId] = me
             it[createdAt] = now()
         }
         addMembers(id, listOf(me) + others)
@@ -206,13 +212,47 @@ class ChatService(
      * @return whether anyone new was added; people who are already in the group are skipped.
      */
     suspend fun addMembers(conversationId: UUID, me: UUID, memberIds: List<UUID>): Boolean = db.query {
-        requireMember(conversationId, me)
-        if (!isGroupInternal(conversationId)) throw ApiException(400, "not_a_group")
+        requireGroupMember(conversationId, me)
         val added = memberIds.distinct() - membersOf(conversationId).toSet()
         if (added.isEmpty()) return@query false
         val found = Users.select(Users.id).where { Users.id inList added }.count()
         if (found != added.size.toLong()) throw ApiException(404, "member_not_found")
         addMembers(conversationId, added)
+        true
+    }
+
+    /** Any member may rename a group or change its photo. Null leaves a field alone, an empty [avatarUrl] removes the photo. */
+    suspend fun updateGroup(conversationId: UUID, me: UUID, title: String?, avatarUrl: String?): ConversationDto = db.query {
+        requireGroupMember(conversationId, me)
+        val cleanTitle = title?.let(::validTitle)
+        if (avatarUrl != null && avatarUrl.length > 2048) throw ApiException(400, "invalid_photo")
+        if (cleanTitle != null || avatarUrl != null) {
+            Conversations.update({ Conversations.id eq conversationId }) {
+                if (cleanTitle != null) it[Conversations.title] = cleanTitle
+                if (avatarUrl != null) it[Conversations.avatarUrl] = avatarUrl.ifBlank { null }
+            }
+        }
+        conversationFor(conversationId, me)
+    }
+
+    /**
+     * Someone leaves a group ([member] == [me]) or its owner removes them. When the owner leaves, the member who
+     * has been there longest takes over.
+     * @return false when [member] was not in the group (any more).
+     */
+    suspend fun removeMember(conversationId: UUID, me: UUID, member: UUID): Boolean = db.query {
+        // One change at a time, so two people leaving together cannot hand the group to someone who is gone.
+        val group = Conversations.selectAll().where { Conversations.id eq conversationId }.forUpdate().singleOrNull()
+        requireGroupMember(conversationId, me)
+        val owner = group?.get(Conversations.ownerId)
+        if (member != me && owner != me) throw ApiException(403, "not_owner")
+        val removed = ConversationMembers.deleteWhere {
+            (ConversationMembers.conversationId eq conversationId) and (ConversationMembers.userId eq member)
+        }
+        if (removed == 0) return@query false
+        if (member == owner) {
+            Conversations.update({ Conversations.id eq conversationId }) { it[ownerId] = membersOf(conversationId).firstOrNull() }
+        }
         true
     }
 
@@ -234,7 +274,7 @@ class ChatService(
         requireMember(conversationId, userId)
         val reads = readPointers(conversationId)
         Messages.selectAll()
-            .where { if (before != null) (Messages.conversationId eq conversationId) and (Messages.sentAt less before) else Messages.conversationId eq conversationId }
+            .where { visibleIn(conversationId, userId).let { if (before != null) it and (Messages.sentAt less before) else it } }
             .orderBy(Messages.id, SortOrder.DESC)
             .limit(limit.coerceIn(1, 200))
             .map { it.toMessage(reads) }
@@ -307,6 +347,75 @@ class ChatService(
             .where { (Messages.conversationId eq conversationId) and (Messages.id greater previous) and (Messages.id lessEq target) and (Messages.senderId neq userId) }
             .map { it.toMessage(reads) }
     }
+
+    /** Only the sender can edit, and only text. */
+    suspend fun editMessage(conversationId: UUID, me: UUID, messageId: Long, text: String): MessageDto = db.query {
+        val message = ownMessage(conversationId, me, messageId)
+        if (message[Messages.type] != "text") throw ApiException(400, "not_editable")
+        val body = MessageBodyDto.Text(text.trim())
+        validate(body)
+        Messages.update({ (Messages.id eq messageId) and Messages.recalledAt.isNull() }) {
+            it[Messages.text] = body.text
+            it[editedAt] = now()
+        }
+        messageById(messageId)
+    }
+
+    /**
+     * Takes a message back for everyone. The content is erased, not just marked.
+     * @return the message as it looks now, and the URL of its attachment, which nothing refers to any more.
+     */
+    suspend fun recallMessage(conversationId: UUID, me: UUID, messageId: Long): Pair<MessageDto, String?> = db.query {
+        val attachment = ownMessage(conversationId, me, messageId)[Messages.attachmentUrl]
+        Messages.update({ Messages.id eq messageId }) {
+            it[recalledAt] = now()
+            it[editedAt] = null
+            it[type] = "text"
+            it[text] = null
+            it[attachmentUrl] = null
+            it[fileName] = null
+            it[sizeBytes] = null
+            it[width] = null
+            it[height] = null
+            it[seconds] = null
+        }
+        messageById(messageId) to attachment
+    }
+
+    /** Deletes a message for [me] only; everyone else still sees it. */
+    suspend fun hideMessage(conversationId: UUID, me: UUID, messageId: Long) = db.query {
+        requireMember(conversationId, me)
+        messageIn(conversationId, messageId)
+        HiddenMessages.insertIgnore {
+            it[userId] = me
+            it[HiddenMessages.messageId] = messageId
+        }
+    }
+
+    private fun JdbcTransaction.messageIn(conversationId: UUID, messageId: Long): ResultRow =
+        Messages.selectAll().where { (Messages.id eq messageId) and (Messages.conversationId eq conversationId) }.singleOrNull()
+            ?: throw ApiException(404, "not_found")
+
+    private fun JdbcTransaction.ownMessage(conversationId: UUID, me: UUID, messageId: Long): ResultRow {
+        requireMember(conversationId, me)
+        val message = messageIn(conversationId, messageId)
+        if (message[Messages.senderId] != me) throw ApiException(403, "not_sender")
+        if (message[Messages.recalledAt] != null) throw ApiException(409, "message_recalled")
+        return message
+    }
+
+    private fun JdbcTransaction.messageById(id: Long): MessageDto {
+        val row = Messages.selectAll().where { Messages.id eq id }.single()
+        return row.toMessage(readPointers(row[Messages.conversationId]))
+    }
+
+    /** Messages of a conversation without the ones [userId] deleted for themselves. */
+    private fun visibleIn(conversationId: UUID, userId: UUID): Op<Boolean> =
+        (Messages.conversationId eq conversationId) and
+            (Messages.id notInSubQuery HiddenMessages.select(HiddenMessages.messageId).where { HiddenMessages.userId eq userId })
+
+    private fun validTitle(title: String): String =
+        title.trim().also { if (it.isEmpty() || it.length > 48) throw ApiException(400, "invalid_title") }
 
     private fun validate(body: MessageBodyDto) {
         when (body) {
@@ -504,6 +613,11 @@ class ChatService(
         if (!isMember) throw ApiException(404, "not_found")
     }
 
+    private fun JdbcTransaction.requireGroupMember(conversationId: UUID, userId: UUID) {
+        requireMember(conversationId, userId)
+        if (!isGroupInternal(conversationId)) throw ApiException(400, "not_a_group")
+    }
+
     private fun JdbcTransaction.readPointers(conversationId: UUID): Map<UUID, Long> =
         MessageReads.selectAll().where { MessageReads.conversationId eq conversationId }
             .associate { it[MessageReads.userId] to it[MessageReads.upToMessageId] }
@@ -527,11 +641,11 @@ class ChatService(
         val myPointer = reads[userId] ?: 0L
         val unread = Messages.selectAll()
             .where {
-                (Messages.conversationId eq id) and (Messages.id greater myPointer) and (Messages.senderId neq userId) and
+                visibleIn(id, userId) and (Messages.id greater myPointer) and (Messages.senderId neq userId) and
                     (Messages.sentAt greaterEq membership[ConversationMembers.joinedAt])
             }
             .count().toInt()
-        val last = Messages.selectAll().where { Messages.conversationId eq id }
+        val last = Messages.selectAll().where { visibleIn(id, userId) }
             .orderBy(Messages.id, SortOrder.DESC).limit(1).singleOrNull()?.toMessage(reads)
         return ConversationDto(
             id = id.toString(),
@@ -542,6 +656,8 @@ class ChatService(
             unread = unread,
             lastMessage = last,
             createdAt = conv[Conversations.createdAt],
+            avatarUrl = conv[Conversations.avatarUrl],
+            ownerId = conv[Conversations.ownerId]?.toString(),
         )
     }
 
@@ -565,6 +681,8 @@ class ChatService(
             sentAt = this[Messages.sentAt],
             status = if (seen) "seen" else "sent",
             body = body,
+            editedAt = this[Messages.editedAt],
+            recalled = this[Messages.recalledAt] != null,
         )
     }
 

@@ -62,7 +62,7 @@ class UsernameTest {
     fun `suggestions are limited and show a number that is already known`() = apiTest { client ->
         val me = client.signUp("Me", "0901234567", username = "duong")
         val people = (0..11).map { client.signUp("U$it", "08889990" + "$it".padStart(2, '0'), username = "lan" + ('a' + it)) }
-        client.post("/contacts") { auth(me); json(AddContactRequest(people[0].user.id, phone = "0888999000")) }
+        client.post("/contacts") { auth(me); json(AddContactRequest(people[0].user.id, phone = "+84888999000")) }
         val found: List<UserDto> = client.get("/users/search") { auth(me); parameter("q", "lan") }.body()
         assertEquals(10, found.size)
         assertEquals(listOf("+84888999000", ""), found.take(2).map { it.phone })

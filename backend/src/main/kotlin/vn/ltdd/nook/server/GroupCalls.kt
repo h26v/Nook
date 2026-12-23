@@ -79,6 +79,9 @@ class GroupCalls(private val maxParticipants: Int = MAX_PARTICIPANTS) {
         calls[callId]?.participants?.let { a in it && b in it } == true
     }
 
+    /** The live call of a conversation, if there is one. */
+    suspend fun callIn(conversationId: UUID): String? = mutex.withLock { calls.values.firstOrNull { it.conversationId == conversationId }?.id }
+
     suspend fun callsOf(userId: UUID): List<String> = mutex.withLock {
         calls.values.filter { userId in it.participants }.map { it.id }
     }

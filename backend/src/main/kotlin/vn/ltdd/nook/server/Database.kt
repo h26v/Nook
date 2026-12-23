@@ -38,6 +38,8 @@ object Conversations : Table("conversations") {
     val title = varchar("title", 48)
     val directKey = varchar("direct_key", 80).nullable()
     val createdBy = javaUUID("created_by")
+    val ownerId = javaUUID("owner_id").nullable()
+    val avatarUrl = text("avatar_url").nullable()
     val createdAt = long("created_at")
     override val primaryKey = PrimaryKey(id)
 }
@@ -64,7 +66,16 @@ object Messages : Table("messages") {
     val width = integer("width").nullable()
     val height = integer("height").nullable()
     val seconds = integer("seconds").nullable()
+    val editedAt = long("edited_at").nullable()
+    val recalledAt = long("recalled_at").nullable()
     override val primaryKey = PrimaryKey(id)
+}
+
+/** Messages a user deleted for themselves only. */
+object HiddenMessages : Table("hidden_messages") {
+    val userId = javaUUID("user_id")
+    val messageId = long("message_id")
+    override val primaryKey = PrimaryKey(userId, messageId)
 }
 
 object MessageReads : Table("message_reads") {

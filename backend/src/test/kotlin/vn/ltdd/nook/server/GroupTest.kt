@@ -4,7 +4,9 @@ import io.ktor.client.HttpClient
 import io.ktor.client.call.body
 import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
 import io.ktor.client.plugins.websocket.webSocket
+import io.ktor.client.request.delete
 import io.ktor.client.request.get
+import io.ktor.client.request.patch
 import io.ktor.client.request.post
 import io.ktor.http.HttpStatusCode
 import io.ktor.websocket.Frame as WsFrame
@@ -82,6 +84,95 @@ class GroupTest {
         assertEquals("member_not_found", add(team.group.id, team.a, UUID.randomUUID().toString()).body<ErrorResponse>().error)
         val direct: ConversationDto = client.post("/conversations/direct") { auth(team.a); json(DirectRequest(team.b.user.id)) }.body()
         assertEquals("not_a_group", add(direct.id, team.a, d.user.id).body<ErrorResponse>().error)
+    }
+
+    @Test
+    fun `any member can rename a group and change its photo`() = apiTest { client ->
+        val team = client.team()
+        suspend fun update(by: Session, req: UpdateGroupRequest) = client.patch("/conversations/${team.group.id}") { auth(by); json(req) }
+        assertEquals(team.a.user.id, team.group.ownerId)
+
+        client.webSocket("/ws?token=${team.c.token}") {
+            // B does not own the group.
+            assertEquals("New name", update(team.b, UpdateGroupRequest(title = "  New name ")).body<ConversationDto>().title)
+            assertEquals("New name", next("conversation.updated").data(ConversationDto.serializer()).title)
+            update(team.b, UpdateGroupRequest(avatarUrl = "http://x/photo.jpg"))
+            val event = next("conversation.updated").data(ConversationDto.serializer())
+            assertEquals("New name" to "http://x/photo.jpg", event.title to event.avatarUrl)
+        }
+        assertNull(update(team.a, UpdateGroupRequest(avatarUrl = "")).body<ConversationDto>().avatarUrl)
+
+        assertEquals("invalid_title", update(team.a, UpdateGroupRequest(title = " ")).body<ErrorResponse>().error)
+        assertEquals("invalid_title", update(team.a, UpdateGroupRequest(title = "x".repeat(49))).body<ErrorResponse>().error)
+        assertEquals(HttpStatusCode.NotFound, update(client.signUp("D", "0977001122"), UpdateGroupRequest(title = "Mine")).status)
+        val direct: ConversationDto = client.post("/conversations/direct") { auth(team.a); json(DirectRequest(team.b.user.id)) }.body()
+        assertEquals("not_a_group", client.patch("/conversations/${direct.id}") { auth(team.a); json(UpdateGroupRequest(title = "x")) }.body<ErrorResponse>().error)
+        assertNull(direct.ownerId)
+    }
+
+    @Test
+    fun `only the owner can remove others, and everyone hears about it`() = apiTest { client ->
+        val team = client.team()
+        suspend fun remove(by: Session, who: Session) = client.delete("/conversations/${team.group.id}/members/${who.user.id}") { auth(by) }
+        client.post("/conversations/${team.group.id}/messages") { auth(team.c); json(SendMessageRequest("m1", MessageBodyDto.Text("hi"))) }
+        assertEquals("not_owner", remove(team.b, team.c).body<ErrorResponse>().error)
+
+        client.connected(team.b, team.c) { (wsB, wsC) ->
+            assertEquals(HttpStatusCode.NoContent, remove(team.a, team.c).status)
+            assertEquals(team.group.id, wsC.next("conversation.removed").data(ConversationRemovedEvent.serializer()).conversationId)
+            assertEquals(listOf(team.a, team.b).map { it.user.id }, wsB.next("conversation.updated").data(ConversationDto.serializer()).memberIds)
+        }
+        assertEquals(emptyList(), client.get("/conversations") { auth(team.c) }.body<List<ConversationDto>>())
+        assertEquals(HttpStatusCode.NotFound, client.get("/conversations/${team.group.id}/messages") { auth(team.c) }.status)
+        // Their messages stay, and so does the name to show with them.
+        assertEquals(1, client.get("/conversations/${team.group.id}/messages") { auth(team.b) }.body<List<MessageDto>>().size)
+        assertTrue(client.get("/users/known") { auth(team.b) }.body<List<UserDto>>().any { it.id == team.c.user.id })
+        // Removing someone who is already gone is not an error.
+        assertEquals(HttpStatusCode.NoContent, remove(team.a, team.c).status)
+        // They can be added back.
+        client.post("/conversations/${team.group.id}/members") { auth(team.b); json(AddMembersRequest(listOf(team.c.user.id))) }
+        assertEquals(1, client.get("/conversations") { auth(team.c) }.body<List<ConversationDto>>().size)
+    }
+
+    @Test
+    fun `when the owner leaves, the member who has been there longest takes over`() = apiTest { client ->
+        val team = client.team()
+        val d = client.signUp("D", "0977001122")
+        suspend fun leave(who: Session) = client.delete("/conversations/${team.group.id}/members/${who.user.id}") { auth(who) }.status
+        suspend fun group(by: Session) = client.get("/conversations/${team.group.id}") { auth(by) }.body<ConversationDto>()
+        delay(5)
+        client.post("/conversations/${team.group.id}/members") { auth(team.a); json(AddMembersRequest(listOf(d.user.id))) }
+
+        assertEquals(HttpStatusCode.NoContent, leave(team.b))
+        assertEquals(team.a.user.id, group(d).ownerId)
+        assertEquals(HttpStatusCode.NoContent, leave(team.a))
+        assertEquals(team.c.user.id, group(d).ownerId)
+        assertEquals(HttpStatusCode.NotFound, leave(team.a))
+        assertEquals(HttpStatusCode.NoContent, leave(team.c))
+        assertEquals(d.user.id, group(d).ownerId)
+        // The last one out.
+        assertEquals(HttpStatusCode.NoContent, leave(d))
+        val direct: ConversationDto = client.post("/conversations/direct") { auth(team.a); json(DirectRequest(team.b.user.id)) }.body()
+        assertEquals("not_a_group", client.delete("/conversations/${direct.id}/members/${team.a.user.id}") { auth(team.a) }.body<ErrorResponse>().error)
+    }
+
+    @Test
+    fun `someone removed during a group call is taken out of it`() = apiTest { client ->
+        val team = client.team()
+        client.connected(team.a, team.b, team.c) { (wsA, wsB, wsC) ->
+            wsA.join("k1", team.group)
+            wsA.participants()
+            wsB.next("call.ring")
+            wsC.next("call.ring")
+            wsB.join("k1", team.group)
+            wsB.participants()
+            for ((who, ws) in listOf(team.b to wsB, team.c to wsC)) {
+                client.delete("/conversations/${team.group.id}/members/${who.user.id}") { auth(team.a) }
+                // B was talking, C's phone was still ringing: both stop.
+                assertEquals("removed", ws.next("call.end").data(CallEndEvent.serializer()).reason)
+            }
+            assertEquals(team.b.user.id, wsA.next("call.left").data(CallMemberEvent.serializer()).userId)
+        }
     }
 
     @Test

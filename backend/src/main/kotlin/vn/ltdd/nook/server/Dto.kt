@@ -39,6 +39,9 @@ data class ConversationDto(
     val lastMessage: MessageDto? = null,
     /** Epoch millis; lets clients order chats that have no messages yet. */
     val createdAt: Long = 0,
+    /** Groups only: the photo, and the one member who may remove others. */
+    val avatarUrl: String? = null,
+    val ownerId: String? = null,
 )
 
 @Serializable
@@ -51,6 +54,9 @@ data class MessageDto(
     /** "sent" or "seen" ("sending" only exists on the device). */
     val status: String,
     val body: MessageBodyDto,
+    val editedAt: Long? = null,
+    /** Taken back by the sender for everyone; [body] is then an empty text. */
+    val recalled: Boolean = false,
 )
 
 @Serializable
@@ -94,6 +100,9 @@ data class CallLogDto(
 @Serializable data class DirectRequest(val userId: String, val phone: String? = null)
 @Serializable data class GroupRequest(val title: String, val memberIds: List<String>)
 @Serializable data class AddMembersRequest(val memberIds: List<String>)
+/** Fields left out stay as they are; an empty [avatarUrl] removes the photo. */
+@Serializable data class UpdateGroupRequest(val title: String? = null, val avatarUrl: String? = null)
+@Serializable data class EditMessageRequest(val text: String)
 @Serializable data class SendMessageRequest(val clientId: String, val body: MessageBodyDto)
 @Serializable data class ReadRequest(val upToMessageId: String)
 @Serializable data class PinRequest(val pinned: Boolean)
@@ -110,6 +119,10 @@ data class CallLogDto(
 @Serializable data class Frame(val type: String, val data: JsonElement)
 
 @Serializable data class StatusEvent(val messageId: String, val conversationId: String, val status: String)
+/** The user is no longer in this conversation. */
+@Serializable data class ConversationRemovedEvent(val conversationId: String)
+/** Sent to the other phones of someone who deleted a message for themselves. */
+@Serializable data class MessageHiddenEvent(val messageId: String, val conversationId: String)
 @Serializable data class TypingEvent(val conversationId: String, val userId: String = "")
 @Serializable data class ReadEvent(val conversationId: String, val upToMessageId: String)
 @Serializable data class PresenceEvent(val userId: String, val online: Boolean)

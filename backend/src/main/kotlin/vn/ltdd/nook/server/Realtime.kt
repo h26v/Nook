@@ -52,12 +52,32 @@ class Realtime(private val service: ChatService, val hub: Hub, private val group
         hub.send(members, "message.new", MessageDto.serializer(), message)
     }
 
-    /** A group was created or got new members. Every member gets their own view of it (unread, pinned). */
+    /** A group was created or changed (members, name, photo). Every member gets their own view of it (unread, pinned). */
     suspend fun conversationUpdated(conversationId: UUID) {
         for (member in service.memberIds(conversationId)) {
             hub.send(listOf(member), "conversation.updated", ConversationDto.serializer(), service.conversation(conversationId, member))
         }
     }
+
+    /**
+     * [userId] left the group or was removed from it: their phones drop it, and a call they were in or that is
+     * still ringing there stops.
+     */
+    suspend fun memberRemoved(conversationId: UUID, userId: UUID) {
+        groupCalls.callIn(conversationId)?.let { callId ->
+            leaveCall(callId, userId)
+            endFor(listOf(userId), callId, "removed")
+        }
+        hub.send(listOf(userId), "conversation.removed", ConversationRemovedEvent.serializer(), ConversationRemovedEvent(conversationId.toString()))
+        conversationUpdated(conversationId)
+    }
+
+    /** A message was edited or recalled. */
+    suspend fun messageChanged(message: MessageDto) =
+        hub.send(service.memberIds(UUID.fromString(message.conversationId)), "message.updated", MessageDto.serializer(), message)
+
+    suspend fun messageHidden(conversationId: UUID, messageId: Long, userId: UUID) =
+        hub.send(listOf(userId), "message.hidden", MessageHiddenEvent.serializer(), MessageHiddenEvent(messageId.toString(), conversationId.toString()))
 
     suspend fun messagesSeen(seen: List<MessageDto>) {
         for (m in seen) {

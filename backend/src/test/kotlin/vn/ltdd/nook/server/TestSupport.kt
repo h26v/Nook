@@ -39,7 +39,7 @@ object TestDb {
 
     suspend fun reset() = db.query {
         TransactionManager.current().exec(
-            "TRUNCATE call_participants, call_logs, message_reads, messages, conversation_members, conversations, contacts, users RESTART IDENTITY CASCADE",
+            "TRUNCATE hidden_messages, call_participants, call_logs, message_reads, messages, conversation_members, conversations, contacts, users RESTART IDENTITY CASCADE",
         )
     }
 }

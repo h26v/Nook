@@ -4,6 +4,7 @@ import io.minio.BucketExistsArgs
 import io.minio.GetPresignedObjectUrlArgs
 import io.minio.MakeBucketArgs
 import io.minio.MinioClient
+import io.minio.RemoveObjectArgs
 import io.minio.SetBucketPolicyArgs
 import io.minio.Http
 import java.io.File
@@ -12,6 +13,9 @@ import java.util.UUID
 import java.util.concurrent.TimeUnit
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.slf4j.LoggerFactory
 
 /** A place the phone can PUT a file to, and the URL the file is readable at afterwards. */
 data class UploadTarget(val uploadUrl: String, val fileUrl: String)
@@ -19,7 +23,17 @@ data class UploadTarget(val uploadUrl: String, val fileUrl: String)
 interface FileStorage {
     /** @param baseUrl origin the client used to reach this server (used by local storage). */
     fun createUpload(owner: UUID, fileName: String, mimeType: String, baseUrl: String): UploadTarget
+
+    /** Deletes the file at [fileUrl] if [owner] uploaded it to this storage; anything else is left alone. */
+    suspend fun delete(owner: UUID, fileUrl: String)
 }
+
+/**
+ * The key inside [fileUrl] if [owner] uploaded that file. The URL comes from a message, so it can say anything:
+ * without this check, recalling a message could delete somebody else's file.
+ */
+internal fun ownedKey(owner: UUID, fileUrl: String): String? =
+    Regex("(?:^|/)(u/$owner/[0-9a-f-]{36}/[A-Za-z0-9._-]+)$").find(fileUrl)?.groupValues?.get(1)
 
 /** Object keys look like `u/<owner>/<random>/<file name>`: unguessable, and the name stays readable. */
 internal fun objectKey(owner: UUID, fileName: String): String {
@@ -43,6 +57,11 @@ class LocalFileStorage(directory: String, secret: String, private val now: () ->
         val expires = now() + TimeUnit.MINUTES.toMillis(15)
         val fileUrl = "$baseUrl/files/$objectKey"
         return UploadTarget("$fileUrl?expires=$expires&sig=${sign(objectKey, expires)}", fileUrl)
+    }
+
+    override suspend fun delete(owner: UUID, fileUrl: String) {
+        val file = ownedKey(owner, fileUrl)?.let(::fileFor) ?: return
+        withContext(Dispatchers.IO) { if (file.delete()) file.parentFile.delete() }
     }
 
     fun sign(objectKey: String, expires: Long): String {
@@ -69,12 +88,13 @@ class S3FileStorage(private val config: StorageConfig.S3) : FileStorage {
         .credentials(config.accessKey, config.secretKey)
         .build()
 
+    private val admin = MinioClient.builder()
+        .endpoint(config.endpoint)
+        .region(config.region)
+        .credentials(config.accessKey, config.secretKey)
+        .build()
+
     init {
-        val admin = MinioClient.builder()
-            .endpoint(config.endpoint)
-            .region(config.region)
-            .credentials(config.accessKey, config.secretKey)
-            .build()
         if (!admin.bucketExists(BucketExistsArgs.builder().bucket(config.bucket).build())) {
             admin.makeBucket(MakeBucketArgs.builder().bucket(config.bucket).build())
         }
@@ -97,5 +117,17 @@ class S3FileStorage(private val config: StorageConfig.S3) : FileStorage {
                 .build(),
         )
         return UploadTarget(url, "${config.publicEndpoint.trimEnd('/')}/${config.bucket}/$key")
+    }
+    override suspend fun delete(owner: UUID, fileUrl: String) {
+        val key = ownedKey(owner, fileUrl) ?: return
+        // The message is already gone for everyone; a file that stays behind is not worth failing for.
+        withContext(Dispatchers.IO) {
+            runCatching { admin.removeObject(RemoveObjectArgs.builder().bucket(config.bucket).`object`(key).build()) }
+                .onFailure { log.warn("Could not delete {}: {}", key, it.message) }
+        }
+    }
+
+    private companion object {
+        val log = LoggerFactory.getLogger(S3FileStorage::class.java)
     }
 }

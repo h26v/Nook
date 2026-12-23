@@ -12,6 +12,7 @@ import io.ktor.server.request.receiveStream
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondFile
 import io.ktor.server.routing.Route
+import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
 import io.ktor.server.routing.patch
 import io.ktor.server.routing.post
@@ -94,6 +95,18 @@ fun Route.apiRoutes(config: AppConfig, service: ChatService, tokens: Tokens, rea
                 if (added) realtime.conversationUpdated(call.conversationId())
                 call.respond(service.conversation(call.conversationId(), call.userId()))
             }
+            // Leaves the group when it is the caller's own id; otherwise only the owner may do it.
+            delete("/{id}/members/{userId}") {
+                val member = call.parameters["userId"].orEmpty().toUuid()
+                if (service.removeMember(call.conversationId(), call.userId(), member)) realtime.memberRemoved(call.conversationId(), member)
+                call.respond(HttpStatusCode.NoContent)
+            }
+            patch("/{id}") {
+                val req = call.receive<UpdateGroupRequest>()
+                val updated = service.updateGroup(call.conversationId(), call.userId(), req.title, req.avatarUrl)
+                realtime.conversationUpdated(call.conversationId())
+                call.respond(updated)
+            }
             get("/{id}") { call.respond(service.conversation(call.conversationId(), call.userId())) }
             get("/{id}/messages") {
                 val before = call.request.queryParameters["before"]?.toLongOrNull()
@@ -105,6 +118,25 @@ fun Route.apiRoutes(config: AppConfig, service: ChatService, tokens: Tokens, rea
                 val (message, created) = service.send(call.conversationId(), call.userId(), req.clientId, req.body)
                 if (created) realtime.messageCreated(message)
                 call.respond(message)
+            }
+            patch("/{id}/messages/{messageId}") {
+                val req = call.receive<EditMessageRequest>()
+                val message = service.editMessage(call.conversationId(), call.userId(), call.messageId(), req.text)
+                realtime.messageChanged(message)
+                call.respond(message)
+            }
+            // For everyone; only the sender may.
+            post("/{id}/messages/{messageId}/recall") {
+                val (message, attachment) = service.recallMessage(call.conversationId(), call.userId(), call.messageId())
+                attachment?.let { storage.delete(call.userId(), it) }
+                realtime.messageChanged(message)
+                call.respond(message)
+            }
+            // For the caller only.
+            delete("/{id}/messages/{messageId}") {
+                service.hideMessage(call.conversationId(), call.userId(), call.messageId())
+                realtime.messageHidden(call.conversationId(), call.messageId(), call.userId())
+                call.respond(HttpStatusCode.NoContent)
             }
             post("/{id}/read") {
                 val req = call.receive<ReadRequest>()
@@ -190,6 +222,8 @@ private fun ApplicationCall.userId(): UUID =
     principal<JWTPrincipal>()?.subject?.let(UUID::fromString) ?: throw ApiException(401, "unauthorized")
 
 private fun ApplicationCall.conversationId(): UUID = parameters["id"]?.toUuid() ?: throw ApiException(404, "not_found")
+
+private fun ApplicationCall.messageId(): Long = parameters["messageId"]?.toLongOrNull() ?: throw ApiException(404, "not_found")
 
 private fun ApplicationCall.objectKey(): String = parameters.getAll("key")?.joinToString("/").orEmpty()
 
