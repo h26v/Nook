@@ -164,7 +164,7 @@ private fun CallRow(
         modifier.fillMaxWidth().pressable { onOpenChat(conv.id) }.padding(horizontal = 22.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (conv.isGroup) GroupAvatar(members, 50.dp) else Avatar(members.firstOrNull(), 50.dp)
+        if (conv.isGroup) GroupAvatar(members, 50.dp, photoUrl = conv.avatarUrl) else Avatar(members.firstOrNull(), 50.dp)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Text(

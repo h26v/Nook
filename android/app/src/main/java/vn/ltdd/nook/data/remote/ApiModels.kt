@@ -37,6 +37,8 @@ data class ConversationDto(
     val unread: Int = 0,
     val lastMessage: MessageDto? = null,
     val createdAt: Long = 0,
+    val avatarUrl: String? = null,
+    val ownerId: String? = null,
 )
 
 @Serializable
@@ -48,6 +50,8 @@ data class MessageDto(
     val sentAt: Long,
     val status: String,
     val body: MessageBodyDto,
+    val editedAt: Long? = null,
+    val recalled: Boolean = false,
 )
 
 @Serializable
@@ -79,6 +83,9 @@ data class CallLogDto(val id: String, val conversationId: String, val direction:
 @Serializable data class DirectRequest(val userId: String, val phone: String? = null)
 @Serializable data class GroupRequest(val title: String, val memberIds: List<String>)
 @Serializable data class MembersRequest(val memberIds: List<String>)
+/** Null leaves a field alone; an empty [avatarUrl] removes the photo. */
+@Serializable data class UpdateGroupRequest(val title: String? = null, val avatarUrl: String? = null)
+@Serializable data class EditMessageRequest(val text: String)
 @Serializable data class SendMessageRequest(val clientId: String, val body: MessageBodyDto)
 @Serializable data class ReadRequest(val upToMessageId: String)
 @Serializable data class PinRequest(val pinned: Boolean)
@@ -90,6 +97,8 @@ data class CallLogDto(val id: String, val conversationId: String, val direction:
 
 @Serializable data class Frame(val type: String, val data: JsonElement)
 @Serializable data class StatusEvent(val messageId: String, val conversationId: String, val status: String)
+@Serializable data class ConversationRemovedEvent(val conversationId: String)
+@Serializable data class MessageHiddenEvent(val messageId: String, val conversationId: String)
 @Serializable data class TypingEvent(val conversationId: String, val userId: String = "")
 @Serializable data class PresenceEvent(val userId: String, val online: Boolean)
 @Serializable data class CallOfferEvent(val callId: String, val conversationId: String, val video: Boolean, val sdp: String, val fromUserId: String = "", val toUserId: String = "")

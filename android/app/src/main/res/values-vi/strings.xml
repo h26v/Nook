@@ -70,6 +70,16 @@
     <string name="empty_pane_body">Chọn một đoạn chat bên trái, hoặc bắt đầu cuộc trò chuyện mới.</string>
 
     <!-- Chat -->
+    <string name="message_edit">Sửa</string>
+    <string name="message_recall">Thu hồi với mọi người</string>
+    <string name="message_delete">Xoá ở phía tôi</string>
+    <string name="message_recalled">Tin nhắn đã được thu hồi</string>
+    <string name="message_edited">đã sửa</string>
+    <string name="editing_message">Đang sửa tin nhắn</string>
+    <string name="recall_title">Thu hồi tin nhắn này?</string>
+    <string name="recall_body">Nội dung sẽ bị xoá với mọi người trong cuộc trò chuyện và không thể khôi phục.</string>
+    <string name="delete_message_title">Xoá tin nhắn này ở phía bạn?</string>
+    <string name="delete_message_body">Những người khác trong cuộc trò chuyện vẫn thấy. Không thể hoàn tác.</string>
     <string name="message_hint">Nhắn tin</string>
     <string name="send">Gửi</string>
     <string name="back">Quay lại</string>
@@ -105,6 +115,18 @@
     <string name="group_name_hint">Kế hoạch cuối tuần</string>
     <string name="create_group">Tạo nhóm</string>
     <string name="choose_members">Chọn thành viên</string>
+    <string name="group_info">Nhóm</string>
+    <string name="group_owner">Trưởng nhóm</string>
+    <string name="rename_group">Đổi tên nhóm</string>
+    <string name="change_group_photo">Đổi ảnh nhóm</string>
+    <string name="remove_group_photo">Gỡ ảnh nhóm</string>
+    <string name="remove_member">Xoá %1$s khỏi nhóm</string>
+    <string name="remove_member_title">Xoá %1$s khỏi nhóm?</string>
+    <string name="remove_member_body">Người này sẽ không nhận tin nhắn của nhóm nữa. Ai trong nhóm cũng có thể thêm lại.</string>
+    <string name="remove_member_action">Xoá</string>
+    <string name="leave_group">Rời nhóm</string>
+    <string name="leave_group_title">Rời %1$s?</string>
+    <string name="leave_group_body">Cuộc trò chuyện sẽ biến mất khỏi máy của bạn. Muốn quay lại thì phải có người trong nhóm thêm bạn.</string>
     <string name="add_members">Thêm người</string>
     <string name="add_members_none">Mọi người trong danh bạ của bạn đều đã ở đây.</string>
     <plurals name="add_members_count">

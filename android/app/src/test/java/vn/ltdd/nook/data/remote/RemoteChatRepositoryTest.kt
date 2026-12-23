@@ -79,12 +79,12 @@ class RemoteChatRepositoryTest {
         server.close()
     }
 
-    private fun repo(tokens: TokenStore = MemoryTokenStore(), socket: Boolean = false) = RemoteChatRepository(
+    private fun repo(tokens: TokenStore = MemoryTokenStore(), socket: Boolean = false, newClientId: () -> String = { "client-1" }) = RemoteChatRepository(
         baseUrl = server.url("/").toString(),
         tokens = tokens,
         scope = scope,
         base = OkHttpClient.Builder().readTimeout(5, TimeUnit.SECONDS).build(),
-        newClientId = { "client-1" },
+        newClientId = newClientId,
         useSocket = socket,
     )
 
@@ -372,6 +372,124 @@ class RemoteChatRepositoryTest {
         val put = requests.first { it.method == "PUT" }
         assertEquals(3L, put.bodySize)
         assertEquals(fileUrl, (repo.messages("c1").first().single().body as MessageBody.Photo).url)
+    }
+
+    @Test
+    fun `several photos arrive in the order they were picked`() = runBlocking {
+        routes["GET /conversations/c1/messages"] = { json("[]") }
+        routes["GET /conversations"] = { json(ApiJson.encodeToString(listOf(ConversationDto("c1", false, memberIds = listOf("me", "u8"))))) }
+        val names = CopyOnWriteArrayList<String>()
+        routes["POST /uploads"] = { req ->
+            val name = ApiJson.decodeFromString(UploadRequest.serializer(), req.body!!.utf8()).fileName
+            json(UploadResponse.serializer(), UploadResponse(server.url("/up/$name").toString(), "http://files/$name"))
+        }
+        // The first one is the slowest, the second one fails.
+        routes["PUT /up/1"] = { Thread.sleep(300); MockResponse.Builder().code(200).build() }
+        routes["PUT /up/2"] = { MockResponse.Builder().code(500).build() }
+        routes["PUT /up/3"] = { MockResponse.Builder().code(200).build() }
+        routes["POST /conversations/c1/messages"] = { req ->
+            val sent = ApiJson.decodeFromString(SendMessageRequest.serializer(), req.body!!.utf8())
+            names += (sent.body as MessageBodyDto.Photo).url
+            json(MessageDto.serializer(), MessageDto("${names.size}", sent.clientId, "c1", "me", names.size.toLong(), "sent", sent.body))
+        }
+        val ids = java.util.concurrent.atomic.AtomicInteger()
+        val repo = repo(newClientId = { "client-${ids.incrementAndGet()}" })
+        repo.signIn("0901234567", "123456")
+        val jobs = (1..3).map { n ->
+            scope.launch(Dispatchers.Unconfined) { repo.sendAttachment("c1", Attachment(Attachment.Kind.Photo, "$n", "image/jpeg", 1, "content://$n", 4, 3) { byteArrayOf(1) }) }
+        }
+        // All of them show at once, while the first is still uploading.
+        assertEquals(3, repo.messages("c1").first().count { it.status == MessageStatus.Sending })
+        jobs.forEach { it.join() }
+        assertEquals(listOf("http://files/1", "http://files/3"), names)
+        assertEquals("content://2", repo.messages("c1").first().single { it.status == MessageStatus.Failed }.let { it.body as MessageBody.Photo }.url)
+    }
+
+    private fun text(id: String, text: String, sender: String = "me") = MessageDto(id, "x$id", "c1", sender, id.toLong(), "sent", MessageBodyDto.Text(text))
+
+    @Test
+    fun `edited, recalled and deleted messages change in the chat and in the inbox`() = runBlocking {
+        routes["GET /conversations"] = { json(ApiJson.encodeToString(listOf(ConversationDto("c1", false, memberIds = listOf("me", "u8"), lastMessage = text("2", "two"))))) }
+        routes["GET /conversations/c1/messages"] = { json(ApiJson.encodeToString(listOf(text("1", "one", "u8"), text("2", "two")))) }
+        val repo = repo()
+        repo.signIn("0901234567", "123456")
+        repo.messages("c1").first { it.size == 2 }
+        suspend fun bodies() = repo.messages("c1").first().map { it.body }
+        fun last() = repo.conversations.value.single().lastMessage?.body
+
+        routes["PATCH /conversations/c1/messages/2"] = { json(MessageDto.serializer(), text("2", "zwei").copy(editedAt = 9)) }
+        repo.editMessage("c1", "2", "zwei")
+        assertEquals(listOf(MessageBody.Text("one"), MessageBody.Text("zwei")), bodies())
+        assertEquals(MessageBody.Text("zwei"), last())
+        assertTrue(repo.messages("c1").first().last().edited)
+
+        // The other person takes theirs back.
+        repo.handle(frame("message.updated", """{"id":"1","clientId":"x1","conversationId":"c1","senderId":"u8","sentAt":1,"status":"sent","body":{"type":"text","text":""},"recalled":true}"""))
+        assertEquals(MessageBody.Recalled, bodies().first())
+        // One we do not have does not appear out of nowhere.
+        repo.handle(frame("message.updated", ApiJson.encodeToString(text("7", "unknown"))))
+        assertEquals(2, bodies().size)
+
+        routes["DELETE /conversations/c1/messages/2"] = { noContent() }
+        routes["GET /conversations/c1"] = { json(ConversationDto.serializer(), ConversationDto("c1", false, memberIds = listOf("me", "u8"), lastMessage = text("1", "").copy(recalled = true))) }
+        repo.deleteMessage("c1", "2")
+        assertEquals(listOf<MessageBody>(MessageBody.Recalled), bodies())
+        assertEquals(MessageBody.Recalled, last())
+        // Our other phone deleted the last one.
+        repo.handle(frame("message.hidden", """{"messageId":"1","conversationId":"c1"}"""))
+        assertEquals(emptyList<MessageBody>(), bodies())
+
+        routes["POST /conversations/c1/messages/2/recall"] = { json("""{"error":"message_recalled"}""", 409) }
+        assertTrue(runCatching { repo.recallMessage("c1", "2") }.isFailure)
+        routes["DELETE /conversations/c1/messages/2"] = { json("""{"error":"boom"}""", 500) }
+        assertTrue(runCatching { repo.deleteMessage("c1", "2") }.isFailure)
+    }
+
+    @Test
+    fun `a message deleted on another phone while offline is gone after reconnecting`() = runBlocking {
+        routes["GET /conversations/c1/messages"] = { json(ApiJson.encodeToString(listOf(text("1", "one"), text("2", "two"), text("3", "three")))) }
+        val repo = repo()
+        repo.signIn("0901234567", "123456")
+        repo.messages("c1").first { it.size == 3 }
+        // The page starts at the second message; the first is older than that, so it is kept.
+        routes["GET /conversations/c1/messages"] = { json(ApiJson.encodeToString(listOf(text("2", "two")))) }
+        repo.catchUp()
+        assertEquals(listOf("1", "2"), repo.messages("c1").first().map { it.id })
+    }
+
+    @Test
+    fun `groups can be renamed, get a photo, and disappear when we leave or are removed`() = runBlocking {
+        val group = ConversationDto("g1", true, "Team", listOf("me", "u8"), ownerId = "me")
+        routes["GET /users/known"] = { json(ApiJson.encodeToString(listOf(me, tram))) }
+        routes["GET /conversations"] = { json(ApiJson.encodeToString(listOf(group, group.copy(id = "g2")))) }
+        routes["POST /uploads"] = { json(UploadResponse.serializer(), UploadResponse(server.url("/up").toString(), "/files/g.jpg")) }
+        routes["PUT /up"] = { MockResponse.Builder().code(200).build() }
+        routes["PATCH /conversations/g1"] = { req ->
+            val change = ApiJson.decodeFromString(UpdateGroupRequest.serializer(), req.body!!.utf8())
+            json(ConversationDto.serializer(), group.copy(title = change.title ?: "Team", avatarUrl = change.avatarUrl?.ifEmpty { null }))
+        }
+        val repo = repo()
+        repo.signIn("0901234567", "123456")
+        fun shown() = repo.conversations.value.first { it.id == "g1" }
+        repo.renameGroup("g1", " Crew ")
+        assertEquals("Crew" to "me", shown().title to shown().ownerId)
+        repo.setGroupPhoto("g1", Attachment(Attachment.Kind.Photo, "g.jpg", "image/jpeg", 1, "content://g", 4, 3) { byteArrayOf(1) })
+        assertEquals(server.url("/files/g.jpg").toString(), shown().avatarUrl)
+        repo.setGroupPhoto("g1", null)
+        assertNull(shown().avatarUrl)
+
+        routes["DELETE /conversations/g1/members/u8"] = { json("""{"error":"not_owner"}""", 403) }
+        assertTrue(runCatching { repo.removeMember("g1", "u8") }.isFailure)
+        assertEquals(listOf("me", "u8"), shown().memberIds)
+        routes["DELETE /conversations/g1/members/u8"] = { noContent() }
+        repo.removeMember("g1", "u8")
+        assertEquals(listOf("me"), shown().memberIds)
+
+        routes["DELETE /conversations/g1/members/me"] = { noContent() }
+        repo.leaveGroup("g1")
+        assertEquals(listOf("g2"), repo.conversations.value.map { it.id })
+        repo.handle(frame("conversation.removed", """{"conversationId":"g2"}"""))
+        assertTrue(repo.conversations.value.isEmpty())
     }
 
     @Test

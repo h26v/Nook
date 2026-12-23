@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
@@ -61,6 +62,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil3.compose.AsyncImage
 import vn.ltdd.nook.R
 import vn.ltdd.nook.data.User
 import vn.ltdd.nook.ui.theme.Nook
@@ -152,9 +154,13 @@ fun AvatarStack(users: List<User>, size: Dp, modifier: Modifier = Modifier, max:
     }
 }
 
-/** Compact group avatar: two portraits offset diagonally inside a square. */
+/** Compact group avatar: the group's photo, or two portraits offset diagonally inside a square. */
 @Composable
-fun GroupAvatar(users: List<User>, size: Dp, modifier: Modifier = Modifier, ring: Color = Nook.Ink) {
+fun GroupAvatar(users: List<User>, size: Dp, modifier: Modifier = Modifier, photoUrl: String? = null, ring: Color = Nook.Ink) {
+    if (photoUrl != null) {
+        AsyncImage(photoUrl, null, modifier.size(size).clip(CircleShape).background(Nook.Ink3), contentScale = ContentScale.Crop)
+        return
+    }
     val a = users.getOrNull(0)
     val b = users.getOrNull(1)
     val small = size * 0.68f

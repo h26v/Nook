@@ -279,7 +279,8 @@ private fun HeroPinCard(c: Conversation, users: Map<String, User>, meId: String,
         GradientArt(c.hue, Modifier.fillMaxSize().graphicsLayer { scaleX = artScale; scaleY = artScale })
         Box(Modifier.fillMaxSize().background(Brush.verticalGradient(0.35f to Color.Transparent, 1f to Color.Black.copy(alpha = 0.72f))))
         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            if (c.isGroup) AvatarStack(members, 34.dp, ring = Color.Black.copy(alpha = 0.25f)) else Avatar(members.firstOrNull(), 38.dp, ring = Color.Black)
+            if (c.isGroup && c.avatarUrl != null) GroupAvatar(members, 38.dp, photoUrl = c.avatarUrl)
+            else if (c.isGroup) AvatarStack(members, 34.dp, ring = Color.Black.copy(alpha = 0.25f)) else Avatar(members.firstOrNull(), 38.dp, ring = Color.Black)
             Spacer(Modifier.weight(1f))
             if (c.unread > 0) CountBadge(c.unread)
         }
@@ -308,7 +309,7 @@ private fun SmallPinCard(c: Conversation, users: Map<String, User>, meId: String
         verticalArrangement = Arrangement.SpaceBetween,
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            if (c.isGroup) GroupAvatar(members, 34.dp, ring = Nook.Ink2) else Avatar(members.firstOrNull(), 34.dp, ring = Nook.Ink2)
+            if (c.isGroup) GroupAvatar(members, 34.dp, photoUrl = c.avatarUrl, ring = Nook.Ink2) else Avatar(members.firstOrNull(), 34.dp, ring = Nook.Ink2)
             Spacer(Modifier.weight(1f))
             if (c.unread > 0) CountBadge(c.unread) else c.lastMessage?.let {
                 Text(Format.relativeTime(it.sentAt, stringResource(R.string.yesterday)), style = MaterialTheme.typography.labelSmall, color = Nook.Mist)
@@ -406,7 +407,7 @@ fun ConversationRow(
             .padding(horizontal = 12.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        if (c.isGroup) GroupAvatar(members, 52.dp) else Avatar(members.firstOrNull(), 52.dp)
+        if (c.isGroup) GroupAvatar(members, 52.dp, photoUrl = c.avatarUrl) else Avatar(members.firstOrNull(), 52.dp)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

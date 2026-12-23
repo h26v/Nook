@@ -2,6 +2,7 @@ package vn.ltdd.nook.data.remote
 
 import retrofit2.Response
 import retrofit2.http.Body
+import retrofit2.http.DELETE
 import retrofit2.http.GET
 import retrofit2.http.PATCH
 import retrofit2.http.POST
@@ -29,12 +30,23 @@ interface NookApi {
     @POST("conversations/direct") suspend fun openDirect(@Body body: DirectRequest): ConversationDto
     @POST("conversations/group") suspend fun createGroup(@Body body: GroupRequest): ConversationDto
 
+    @PATCH("conversations/{id}") suspend fun updateGroup(@Path("id") id: String, @Body body: UpdateGroupRequest): ConversationDto
+    @DELETE("conversations/{id}/members/{userId}") suspend fun removeMember(@Path("id") id: String, @Path("userId") userId: String): Response<Unit>
     @POST("conversations/{id}/members") suspend fun addMembers(@Path("id") id: String, @Body body: MembersRequest): ConversationDto
 
     @GET("conversations/{id}/messages")
     suspend fun messages(@Path("id") id: String, @Query("before") before: Long? = null, @Query("limit") limit: Int = 50): List<MessageDto>
 
     @POST("conversations/{id}/messages") suspend fun send(@Path("id") id: String, @Body body: SendMessageRequest): MessageDto
+    @PATCH("conversations/{id}/messages/{messageId}")
+    suspend fun editMessage(@Path("id") id: String, @Path("messageId") messageId: String, @Body body: EditMessageRequest): MessageDto
+
+    @POST("conversations/{id}/messages/{messageId}/recall")
+    suspend fun recallMessage(@Path("id") id: String, @Path("messageId") messageId: String): MessageDto
+
+    @DELETE("conversations/{id}/messages/{messageId}")
+    suspend fun hideMessage(@Path("id") id: String, @Path("messageId") messageId: String): Response<Unit>
+
     @POST("conversations/{id}/read") suspend fun markRead(@Path("id") id: String, @Body body: ReadRequest): Response<Unit>
     @POST("conversations/{id}/pin") suspend fun pin(@Path("id") id: String, @Body body: PinRequest): Response<Unit>
 

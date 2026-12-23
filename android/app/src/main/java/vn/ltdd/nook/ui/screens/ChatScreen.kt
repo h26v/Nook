@@ -49,9 +49,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -79,6 +82,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
@@ -90,7 +94,6 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -113,6 +116,7 @@ import vn.ltdd.nook.ui.components.NookIcons
 import vn.ltdd.nook.ui.components.deleteBackward
 import vn.ltdd.nook.ui.components.insert
 import vn.ltdd.nook.ui.components.pressable
+import vn.ltdd.nook.ui.components.rememberPhotosPicker
 import vn.ltdd.nook.ui.members
 import vn.ltdd.nook.ui.theme.Nook
 import vn.ltdd.nook.ui.title
@@ -134,18 +138,11 @@ fun ChatScreen(
     val context = LocalContext.current
 
     // Real attachments: Photo Picker, camera, documents (SAF) and the microphone.
-    val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        uri?.let { viewModel.sendPhotoUri(it.toString()) }
-    }
-    // Before Android 13 the Photo Picker is a Google Play services backport that may first download an update
-    // (and stalls on emulators such as LDPlayer), so older versions use the regular content chooser.
-    val getImage = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        uri?.let { viewModel.sendPhotoUri(it.toString()) }
-    }
+    val pickPhotos = rememberPhotosPicker(viewModel::sendPhotoUris)
     var cameraUri by rememberSaveable { mutableStateOf<String?>(null) }
     val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { saved ->
         val uri = cameraUri
-        if (saved && uri != null) viewModel.sendPhotoUri(uri)
+        if (saved && uri != null) viewModel.sendPhotoUris(listOf(uri))
     }
     val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { viewModel.sendFileUri(it.toString()) }
@@ -170,13 +167,7 @@ fun ChatScreen(
     }
     fun has(permission: String) = ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
     val real = viewModel.hasRealMedia
-    val onPhoto = {
-        when {
-            !real -> viewModel.sendPhoto()
-            android.os.Build.VERSION.SDK_INT >= 33 -> pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-            else -> getImage.launch("image/*")
-        }
-    }
+    val onPhoto = { if (real) pickPhotos() else viewModel.sendPhoto() }
     val onCamera = {
         when {
             !real -> viewModel.sendPhoto()
@@ -210,6 +201,25 @@ fun ChatScreen(
     LaunchedEffect(keyboardVisible) { if (keyboardVisible) emojiOpen = false }
     BackHandler(enabled = emojiOpen) { emojiOpen = false }
     var viewingPhoto by rememberSaveable { mutableStateOf<String?>(null) }
+
+    // Long-pressing a message opens its menu; what cannot be undone is confirmed first.
+    var menuFor by rememberSaveable { mutableStateOf<String?>(null) }
+    var confirming by rememberSaveable { mutableStateOf<Pair<String, MessageAction>?>(null) }
+    val editing by viewModel.editing.collectAsStateWithLifecycle()
+    BackHandler(enabled = editing != null) { viewModel.cancelEdit() }
+    LaunchedEffect(editing?.id) {
+        val text = viewModel.draft.value
+        if (input.text != text) input = TextFieldValue(text, TextRange(text.length))
+        if (editing != null) {
+            emojiOpen = false
+            inputFocus.requestFocus()
+            keyboard?.show()
+        }
+    }
+    val networkError = stringResource(R.string.error_network)
+    LaunchedEffect(viewModel) {
+        viewModel.failures.collect { android.widget.Toast.makeText(context, networkError, android.widget.Toast.LENGTH_SHORT).show() }
+    }
 
     // Reversed list (newest at index 0) keeps the view anchored to the bottom like a real chat app.
     val reversed = remember(state.timeline) { state.timeline.asReversed() }
@@ -279,6 +289,7 @@ fun ChatScreen(
                                 animateIn = initialIds.value?.contains(m.id) == false,
                                 maxWidth = bubbleMax,
                                 onOpenPhoto = { viewingPhoto = it },
+                                onMenu = { if (m.actionsFor(state.meId).isNotEmpty()) menuFor = m.id },
                             )
                             // A failed message always shows its status, with a way to send it again.
                             if (isLatestMine || (mine && m.status == MessageStatus.Failed)) {
@@ -317,8 +328,10 @@ fun ChatScreen(
                 trayOpen = trayOpen,
                 onToggleTray = { trayOpen = !trayOpen; emojiOpen = false },
                 onSend = {
+                    // After an edit the composer gets back what was in it before, see above.
+                    val isNew = editing == null
                     viewModel.sendText()
-                    input = TextFieldValue()
+                    if (isNew) input = TextFieldValue()
                 },
                 onPhoto = { onPhoto(); trayOpen = false },
                 onCamera = { onCamera(); trayOpen = false },
@@ -326,10 +339,57 @@ fun ChatScreen(
                 onVoice = { onVoice(); trayOpen = false; emojiOpen = false },
                 recordingSeconds = recording,
                 onCancelRecording = viewModel::cancelRecording,
+                editing = editing != null,
+                onCancelEdit = viewModel::cancelEdit,
             )
         }
     }
     viewingPhoto?.let { url -> PhotoViewer(url, onClose = { viewingPhoto = null }) }
+    state.messages.firstOrNull { it.id == menuFor }?.let { message ->
+        MessageMenu(
+            message.actionsFor(state.meId),
+            onAction = { action -> if (action == MessageAction.Edit) viewModel.startEdit(message) else confirming = message.id to action },
+            onClose = { menuFor = null },
+        )
+    }
+    confirming?.let { (id, action) ->
+        val recall = action == MessageAction.Recall
+        ConfirmDialog(
+            title = stringResource(if (recall) R.string.recall_title else R.string.delete_message_title),
+            body = stringResource(if (recall) R.string.recall_body else R.string.delete_message_body),
+            action = stringResource(if (recall) R.string.message_recall else R.string.message_delete),
+            onConfirm = { if (recall) viewModel.recall(id) else viewModel.delete(id) },
+            onClose = { confirming = null },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class) // ModalBottomSheet
+@Composable
+private fun MessageMenu(actions: List<MessageAction>, onAction: (MessageAction) -> Unit, onClose: () -> Unit) {
+    ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Nook.Ink2) {
+        Column(Modifier.padding(horizontal = 12.dp).padding(bottom = 16.dp)) {
+            actions.forEach { action ->
+                val (icon, label, color) = when (action) {
+                    MessageAction.Edit -> Triple(NookIcons.Edit, R.string.message_edit, Nook.Bone)
+                    MessageAction.Recall -> Triple(NookIcons.Undo, R.string.message_recall, Nook.Danger)
+                    MessageAction.Delete -> Triple(NookIcons.Trash, R.string.message_delete, Nook.Danger)
+                }
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .pressable { onClose(); onAction(action) }
+                        .padding(horizontal = 14.dp, vertical = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(icon, null, tint = color, modifier = Modifier.size(22.dp))
+                    Spacer(Modifier.width(14.dp))
+                    Text(stringResource(label), style = MaterialTheme.typography.bodyLarge, color = color)
+                }
+            }
+        }
+    }
 }
 
 private fun sameDay(a: Long, b: Long): Boolean = Format.dayKey(a) == Format.dayKey(b)
@@ -391,7 +451,7 @@ private fun ChatHeader(state: ChatState, showBack: Boolean, onBack: () -> Unit, 
             IconCircle(NookIcons.ArrowLeft, stringResource(R.string.back), onBack)
             Spacer(Modifier.width(10.dp))
         }
-        // Tapping a group's name opens its members, where people can be added.
+        // Tapping a group's name opens its page: name, photo, members.
         Row(
             Modifier
                 .weight(1f)
@@ -399,7 +459,7 @@ private fun ChatHeader(state: ChatState, showBack: Boolean, onBack: () -> Unit, 
                 .then(if (conv.isGroup) Modifier.pressable(onClick = onOpenMembers) else Modifier),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (conv.isGroup) GroupAvatar(members, 44.dp) else Avatar(members.firstOrNull(), 44.dp)
+            if (conv.isGroup) GroupAvatar(members, 44.dp, photoUrl = conv.avatarUrl) else Avatar(members.firstOrNull(), 44.dp)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(conv.title(state.users, state.meId), style = MaterialTheme.typography.titleMedium, color = Nook.Bone, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -417,7 +477,7 @@ private fun ChatHeader(state: ChatState, showBack: Boolean, onBack: () -> Unit, 
                                 color = Nook.Mist,
                                 maxLines = 1,
                             )
-                            Icon(NookIcons.ChevronRight, stringResource(R.string.add_members), tint = Nook.Mist, modifier = Modifier.size(14.dp))
+                            Icon(NookIcons.ChevronRight, stringResource(R.string.group_info), tint = Nook.Mist, modifier = Modifier.size(14.dp))
                         }
                         else -> {
                             val online = members.firstOrNull()?.online == true
@@ -495,6 +555,7 @@ private fun MessageRow(
     animateIn: Boolean,
     maxWidth: androidx.compose.ui.unit.Dp,
     onOpenPhoto: (String) -> Unit,
+    onMenu: () -> Unit,
 ) {
     // New messages spring out from the sender's corner.
     val anim = remember(message.id) { Animatable(if (animateIn) 0f else 1f) }
@@ -536,41 +597,65 @@ private fun MessageRow(
                 )
             }
             when (val body = message.body) {
-                is MessageBody.Text -> TextBubble(body.text, message.sentAt, mine, shape)
-                is MessageBody.Photo -> PhotoBubble(body, message.sentAt, shape, maxWidth, onOpenPhoto)
-                is MessageBody.FileDoc -> FileBubble(body, mine, shape)
-                is MessageBody.Voice -> VoiceBubble(body, message.id, mine, shape)
+                is MessageBody.Text -> TextBubble(body.text, message.sentAt, message.edited, mine, shape, onMenu)
+                is MessageBody.Photo -> PhotoBubble(body, message.sentAt, shape, maxWidth, onOpenPhoto, onMenu)
+                is MessageBody.FileDoc -> FileBubble(body, mine, shape, onMenu)
+                is MessageBody.Voice -> VoiceBubble(body, message.id, mine, shape, onMenu)
+                MessageBody.Recalled -> RecalledBubble(message.sentAt, shape, onMenu)
             }
         }
     }
 }
 
 @Composable
-private fun TextBubble(text: String, at: Long, mine: Boolean, shape: RoundedCornerShape) {
+private fun RecalledBubble(at: Long, shape: RoundedCornerShape, onMenu: () -> Unit) {
+    Row(
+        Modifier
+            .clip(shape)
+            .border(1.dp, Nook.Line, shape)
+            .pressable(onLongClick = onMenu) {}
+            .padding(start = 15.dp, end = 12.dp, top = 10.dp, bottom = 9.dp),
+        verticalAlignment = Alignment.Bottom,
+    ) {
+        Text(
+            stringResource(R.string.message_recalled),
+            style = MaterialTheme.typography.bodyLarge.copy(fontStyle = FontStyle.Italic),
+            color = Nook.Mist,
+            modifier = Modifier.weight(1f, fill = false),
+        )
+        Spacer(Modifier.width(8.dp))
+        Text(Format.clock(at), style = MaterialTheme.typography.labelSmall, color = Nook.Mist.copy(alpha = 0.7f))
+    }
+}
+
+@Composable
+private fun TextBubble(text: String, at: Long, edited: Boolean, mine: Boolean, shape: RoundedCornerShape, onMenu: () -> Unit) {
     val bg = if (mine) Nook.Bone else Nook.Ink3
     val fg = if (mine) Nook.Ink else Nook.Bone
     Row(
         Modifier
             .clip(shape)
             .background(bg)
+            .pressable(onLongClick = onMenu) {}
             .padding(start = 15.dp, end = 12.dp, top = 10.dp, bottom = 9.dp),
         verticalAlignment = Alignment.Bottom,
     ) {
         Text(text, style = MaterialTheme.typography.bodyLarge, color = fg, modifier = Modifier.weight(1f, fill = false))
         Spacer(Modifier.width(8.dp))
-        Text(Format.clock(at), style = MaterialTheme.typography.labelSmall, color = fg.copy(alpha = 0.5f))
+        val time = if (edited) "${stringResource(R.string.message_edited)} · ${Format.clock(at)}" else Format.clock(at)
+        Text(time, style = MaterialTheme.typography.labelSmall, color = fg.copy(alpha = 0.5f))
     }
 }
 
 @Composable
-private fun PhotoBubble(body: MessageBody.Photo, at: Long, shape: RoundedCornerShape, maxWidth: androidx.compose.ui.unit.Dp, onOpen: (String) -> Unit) {
+private fun PhotoBubble(body: MessageBody.Photo, at: Long, shape: RoundedCornerShape, maxWidth: androidx.compose.ui.unit.Dp, onOpen: (String) -> Unit, onMenu: () -> Unit) {
     val url = body.url
     Box(
         Modifier
             .width(maxWidth.coerceAtMost(250.dp))
             .aspectRatio(body.aspect)
             .clip(shape)
-            .then(if (url != null) Modifier.pressable { onOpen(url) } else Modifier),
+            .pressable(onLongClick = onMenu) { if (url != null) onOpen(url) },
     ) {
         GradientArt(body.hue, Modifier.fillMaxSize())
         // The generated art doubles as the placeholder while the real photo loads.
@@ -586,7 +671,7 @@ private fun PhotoBubble(body: MessageBody.Photo, at: Long, shape: RoundedCornerS
 }
 
 @Composable
-private fun FileBubble(body: MessageBody.FileDoc, mine: Boolean, shape: RoundedCornerShape) {
+private fun FileBubble(body: MessageBody.FileDoc, mine: Boolean, shape: RoundedCornerShape, onMenu: () -> Unit) {
     val bg = if (mine) Nook.Bone else Nook.Ink3
     val fg = if (mine) Nook.Ink else Nook.Bone
     val context = LocalContext.current
@@ -595,7 +680,7 @@ private fun FileBubble(body: MessageBody.FileDoc, mine: Boolean, shape: RoundedC
             .widthIn(min = 220.dp)
             .clip(shape)
             .background(bg)
-            .pressable {
+            .pressable(onLongClick = onMenu) {
                 // Opens (downloads) the file in the browser or a viewer app.
                 val url = body.url
                 if (url != null) {
@@ -628,7 +713,7 @@ private fun FileBubble(body: MessageBody.FileDoc, mine: Boolean, shape: RoundedC
 }
 
 @Composable
-private fun VoiceBubble(body: MessageBody.Voice, id: String, mine: Boolean, shape: RoundedCornerShape) {
+private fun VoiceBubble(body: MessageBody.Voice, id: String, mine: Boolean, shape: RoundedCornerShape, onMenu: () -> Unit) {
     val bg = if (mine) Nook.Bone else Nook.Ink3
     val fg = if (mine) Nook.Ink else Nook.Bone
     val player = LocalAppServices.current.voicePlayer
@@ -661,6 +746,7 @@ private fun VoiceBubble(body: MessageBody.Voice, id: String, mine: Boolean, shap
         Modifier
             .clip(shape)
             .background(bg)
+            .pressable(onLongClick = onMenu) {}
             .padding(8.dp)
             .padding(end = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -737,6 +823,8 @@ private fun Composer(
     onVoice: () -> Unit,
     recordingSeconds: Int?,
     onCancelRecording: () -> Unit,
+    editing: Boolean,
+    onCancelEdit: () -> Unit,
 ) {
     val rotation by animateFloatAsState(if (trayOpen) 45f else 0f, spring(dampingRatio = 0.6f), label = "plusRot")
     Column(
@@ -760,6 +848,14 @@ private fun Composer(
         if (recordingSeconds != null) {
             RecordingBar(recordingSeconds, onCancel = onCancelRecording, onSend = onVoice)
             return@Column
+        }
+        AnimatedVisibility(editing, enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
+            Row(Modifier.fillMaxWidth().padding(start = 6.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(NookIcons.Edit, null, tint = Nook.Ember, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(10.dp))
+                Text(stringResource(R.string.editing_message), style = MaterialTheme.typography.labelLarge, color = Nook.Bone, modifier = Modifier.weight(1f))
+                IconCircle(NookIcons.Close, stringResource(R.string.cancel), onCancelEdit, size = 38.dp)
+            }
         }
         Row(verticalAlignment = Alignment.Bottom) {
             IconCircle(
@@ -802,12 +898,20 @@ private fun Composer(
             }
             Spacer(Modifier.width(8.dp))
             AnimatedContent(
-                input.text.isNotBlank(),
+                input.text.isNotBlank() || editing,
                 transitionSpec = { scaleIn(spring(dampingRatio = 0.55f)) + fadeIn() togetherWith scaleOut() + fadeOut() },
                 label = "sendSwap",
             ) { canSend ->
                 if (canSend) {
-                    IconCircle(NookIcons.Send, stringResource(R.string.send), onSend, size = 48.dp, background = Nook.Ember, tint = Nook.Ink, bordered = false)
+                    IconCircle(
+                        if (editing) NookIcons.Check else NookIcons.Send,
+                        stringResource(if (editing) R.string.save else R.string.send),
+                        onSend,
+                        size = 48.dp,
+                        background = Nook.Ember,
+                        tint = Nook.Ink,
+                        bordered = false,
+                    )
                 } else {
                     IconCircle(NookIcons.Mic, stringResource(R.string.attach_voice), onVoice, size = 48.dp)
                 }

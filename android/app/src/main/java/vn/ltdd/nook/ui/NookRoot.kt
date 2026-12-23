@@ -95,7 +95,7 @@ fun NookRoot(repository: ChatRepository) {
                     NewGroupScreen(vm, onBack = { app.back() }, onCreated = app::openChat)
                 }
                 is Screen.GroupMembers -> {
-                    val vm: GroupMembersViewModel = viewModel(key = "members-${screen.conversationId}") { GroupMembersViewModel(repository, screen.conversationId) }
+                    val vm: GroupMembersViewModel = viewModel(key = "members-${screen.conversationId}") { GroupMembersViewModel(repository, screen.conversationId, services.attachments) }
                     // Adding takes a moment; the user may have left already.
                     GroupMembersScreen(vm, onBack = { app.back() }, onAdded = { if (app.stack.value.last() == screen) app.back() })
                 }

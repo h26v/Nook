@@ -163,7 +163,7 @@ class CallAndMediaViewModelTest {
         repo.signIn("0901234567", "123456")
         val media = object : AttachmentSource {
             var recording = false
-            override suspend fun photo(uri: String) = Attachment(Attachment.Kind.Photo, "a.jpg", "image/jpeg", 3, uri, 400, 200) { byteArrayOf() }
+            override suspend fun photo(uri: String) = if ("unreadable" in uri) null else Attachment(Attachment.Kind.Photo, "a.jpg", "image/jpeg", 3, uri, 400, 200) { byteArrayOf() }
             override suspend fun file(uri: String) = Attachment(Attachment.Kind.File, "a.pdf", "application/pdf", 9, uri) { byteArrayOf() }
             override fun startRecording(): Boolean { recording = true; return true }
             override suspend fun stopRecording(): Attachment? {
@@ -176,10 +176,10 @@ class CallAndMediaViewModelTest {
         val vm = ChatViewModel(repo, "c1", media)
         backgroundScope.launch { vm.state.collect {} }
 
-        vm.sendPhotoUri("content://photo/1")
-        val photo = repo.messages("c1").first().last().body as MessageBody.Photo
-        assertEquals("content://photo/1", photo.url)
-        assertEquals(2f, photo.aspect, 0.001f)
+        vm.sendPhotoUris(listOf("content://photo/1", "content://unreadable", "content://photo/2"))
+        val photos = repo.messages("c1").first().takeLast(2).map { it.body as MessageBody.Photo }
+        assertEquals(listOf("content://photo/1", "content://photo/2"), photos.map { it.url })
+        assertEquals(2f, photos[0].aspect, 0.001f)
 
         vm.toggleRecording()
         assertEquals(0, vm.recording.value)

@@ -73,6 +73,17 @@ class AppViewModel(private val repository: ChatRepository, private val calls: Ca
                     }
                 }
         }
+        // Leaving a group, or being removed from it, closes whatever shows it.
+        viewModelScope.launch {
+            var known = emptySet<String>()
+            repository.conversations.collect { conversations ->
+                val ids = conversations.map { it.id }.toSet()
+                val gone = known - ids
+                known = ids
+                if (_openChatId.value in gone) _openChatId.value = null
+                _stack.update { stack -> stack.filterNot { it is Screen.GroupMembers && it.conversationId in gone } }
+            }
+        }
         // An incoming call opens the call screen on top of whatever is showing.
         calls?.let { manager ->
             viewModelScope.launch {

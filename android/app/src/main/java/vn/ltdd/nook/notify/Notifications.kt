@@ -187,6 +187,7 @@ class BackgroundNotifier(
             is MessageBody.Photo -> app.getString(R.string.preview_photo)
             is MessageBody.Voice -> app.getString(R.string.preview_voice)
             is MessageBody.FileDoc -> body.fileName
+            MessageBody.Recalled -> app.getString(R.string.message_recalled)
         }
         val shown = if (conversation?.isGroup == true) "$sender: $text" else text
         val notification = NotificationCompat.Builder(app, CHANNEL_MESSAGES)

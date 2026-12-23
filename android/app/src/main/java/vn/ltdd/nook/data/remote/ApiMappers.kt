@@ -19,9 +19,10 @@ object ApiMappers {
         id = id,
         conversationId = conversationId,
         senderId = senderId,
-        body = body.toModel(baseUrl),
+        body = if (recalled) MessageBody.Recalled else body.toModel(baseUrl),
         sentAt = sentAt,
         status = statusOf(status),
+        edited = editedAt != null,
     )
 
     fun statusOf(wire: String): MessageStatus = when (wire) {
@@ -55,6 +56,7 @@ object ApiMappers {
         }
         is MessageBody.FileDoc -> url?.let { MessageBodyDto.File(it, fileName, sizeBytes) }
         is MessageBody.Voice -> url?.let { MessageBodyDto.Voice(it, seconds) }
+        MessageBody.Recalled -> null
     }
 
     fun ConversationDto.toModel(baseUrl: String) = Conversation(
@@ -67,6 +69,8 @@ object ApiMappers {
         lastMessage = lastMessage?.toModel(baseUrl),
         hue = hueOf(id),
         createdAt = createdAt,
+        avatarUrl = avatarUrl?.let { resolve(baseUrl, it) },
+        ownerId = ownerId,
     )
 
     fun CallLogDto.toModel() = CallLog(

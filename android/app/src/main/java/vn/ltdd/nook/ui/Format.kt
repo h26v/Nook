@@ -65,4 +65,5 @@ fun MessageBody.previewText(): String = when (this) {
     is MessageBody.Photo -> caption.ifEmpty { stringResource(R.string.preview_photo) }
     is MessageBody.FileDoc -> fileName
     is MessageBody.Voice -> "${stringResource(R.string.preview_voice)} · ${Format.duration(seconds)}"
+    MessageBody.Recalled -> stringResource(R.string.message_recalled)
 }

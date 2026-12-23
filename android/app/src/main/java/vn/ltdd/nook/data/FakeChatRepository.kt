@@ -131,9 +131,9 @@ class FakeChatRepository(
         fun last(id: String) = threads[id]?.lastOrNull()
         _conversations.value = listOf(
             Conversation("c1", listOf("me", "u1"), isGroup = false, pinned = true, unread = 2, lastMessage = last("c1"), hue = 12f),
-            Conversation("c2", listOf("me", "u1", "u3", "u5"), isGroup = true, title = "Đồ án LTDD", pinned = true, unread = 5, lastMessage = last("c2"), hue = 200f),
+            Conversation("c2", listOf("me", "u1", "u3", "u5"), isGroup = true, ownerId = "me", title = "Đồ án LTDD", pinned = true, unread = 5, lastMessage = last("c2"), hue = 200f),
             Conversation("c3", listOf("me", "u2"), isGroup = false, pinned = true, lastMessage = last("c3"), hue = 275f),
-            Conversation("c4", listOf("me", "u2", "u4", "u6"), isGroup = true, title = "Cà phê thứ Bảy", lastMessage = last("c4"), hue = 35f),
+            Conversation("c4", listOf("me", "u2", "u4", "u6"), isGroup = true, ownerId = "u2", title = "Cà phê thứ Bảy", lastMessage = last("c4"), hue = 35f),
             Conversation("c5", listOf("me", "u3"), isGroup = false, lastMessage = last("c5"), hue = 165f),
             Conversation("c6", listOf("me", "u4"), isGroup = false, lastMessage = last("c6"), hue = 330f),
             Conversation("c7", listOf("me", "u6"), isGroup = false, unread = 1, lastMessage = last("c7"), hue = 45f),
@@ -282,11 +282,43 @@ class FakeChatRepository(
             id = nextId("c"),
             memberIds = listOf("me") + memberIds.distinct().filter { it != "me" },
             isGroup = true,
+            ownerId = "me",
             title = title.trim(),
             hue = (title.hashCode() and 0x7fffffff) % 360f,
         )
         _conversations.update { listOf(conv) + it }
         return conv.id
+    }
+
+    override suspend fun renameGroup(conversationId: String, title: String) =
+        updateConversation(conversationId) { it.copy(title = title.trim()) }
+
+    override suspend fun setGroupPhoto(conversationId: String, photo: Attachment?) =
+        updateConversation(conversationId) { it.copy(avatarUrl = photo?.localUri) }
+
+    override suspend fun removeMember(conversationId: String, userId: String) =
+        updateConversation(conversationId) { it.copy(memberIds = it.memberIds - userId) }
+
+    override suspend fun leaveGroup(conversationId: String) =
+        _conversations.update { list -> list.filter { it.id != conversationId } }
+
+    override suspend fun editMessage(conversationId: String, messageId: String, text: String) =
+        changeMessages(conversationId) { list ->
+            list.map { if (it.id == messageId) it.copy(body = MessageBody.Text(text.trim()), edited = true) else it }
+        }
+
+    override suspend fun recallMessage(conversationId: String, messageId: String) =
+        changeMessages(conversationId) { list ->
+            list.map { if (it.id == messageId) it.copy(body = MessageBody.Recalled, edited = false) else it }
+        }
+
+    override suspend fun deleteMessage(conversationId: String, messageId: String) =
+        changeMessages(conversationId) { list -> list.filter { it.id != messageId } }
+
+    private fun changeMessages(conversationId: String, change: (List<Message>) -> List<Message>) {
+        val changed = change(_messages.value[conversationId].orEmpty())
+        _messages.update { it + (conversationId to changed) }
+        updateConversation(conversationId) { it.copy(lastMessage = changed.lastOrNull()) }
     }
 
     override suspend fun addMembers(conversationId: String, memberIds: List<String>) =

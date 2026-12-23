@@ -26,6 +26,7 @@ import vn.ltdd.nook.data.ChatRepository
 import vn.ltdd.nook.data.FakeChatRepository
 import vn.ltdd.nook.data.Message
 import vn.ltdd.nook.data.MessageBody
+import vn.ltdd.nook.data.MessageStatus
 import vn.ltdd.nook.data.ProfileStore
 import vn.ltdd.nook.data.User
 import vn.ltdd.nook.data.remote.MemoryTokenStore
@@ -35,9 +36,11 @@ import vn.ltdd.nook.ui.screens.EditProfileViewModel
 import vn.ltdd.nook.ui.screens.GroupMembersViewModel
 import vn.ltdd.nook.ui.screens.InboxViewModel
 import vn.ltdd.nook.ui.screens.LookupResult
+import vn.ltdd.nook.ui.screens.MessageAction
 import vn.ltdd.nook.ui.screens.PeopleViewModel
 import vn.ltdd.nook.ui.screens.SearchText
 import vn.ltdd.nook.ui.screens.TimelineItem
+import vn.ltdd.nook.ui.screens.actionsFor
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ViewModelsTest {
@@ -320,8 +323,111 @@ class ViewModelsTest {
         vm.toggle("u2")
         vm.add { error("not added") }
         assertTrue(vm.state.value.failed)
-        assertFalse(vm.state.value.adding)
+        assertFalse(vm.state.value.busy)
         assertEquals(setOf("u2"), vm.state.value.selected)
+    }
+
+    @Test
+    fun `the owner renames a group and removes someone`() = runTest(dispatcher) {
+        val repository = repo(backgroundScope)
+        repository.signIn("0901234567", "123456")
+        val vm = GroupMembersViewModel(repository, "c2")
+        backgroundScope.launch { vm.state.collect {} }
+        vm.rename("  ")
+        assertEquals("Đồ án LTDD", vm.state.value.title)
+        vm.rename(" Nhóm 5 ")
+        assertEquals("Nhóm 5", vm.state.value.title)
+        assertTrue(vm.state.value.canRemove("u1"))
+        assertFalse("Leaving is a different action", vm.state.value.canRemove("me"))
+        vm.removeMember("u1")
+        assertEquals(setOf("me", "u3", "u5"), vm.state.value.members.map { it.id }.toSet())
+        assertTrue(vm.state.value.candidates.any { it.id == "u1" })
+
+        val other = GroupMembersViewModel(repository, "c4")
+        backgroundScope.launch { other.state.collect {} }
+        assertFalse(other.state.value.canRemove("u4"))
+        // No way to read the photo here: nothing changes and the screen says so.
+        other.setPhoto("content://gone")
+        assertTrue(other.state.value.failed)
+        other.errorShown()
+        assertFalse(other.state.value.failed)
+    }
+
+    @Test
+    fun `leaving a group closes its screens`() = runTest(dispatcher) {
+        val repository = repo(backgroundScope)
+        val app = AppViewModel(repository)
+        repository.signIn("0901234567", "123456")
+        app.openChat("c2")
+        app.navigate(Screen.GroupMembers("c2"))
+        GroupMembersViewModel(repository, "c4").leave()
+        assertEquals("c2", app.openChatId.value)
+        GroupMembersViewModel(repository, "c2").leave()
+        assertNull(app.openChatId.value)
+        assertEquals(listOf<Screen>(Screen.Home), app.stack.value)
+        assertTrue(repository.conversations.value.none { it.id == "c2" })
+    }
+
+    @Test
+    fun `editing puts the text in the composer and gives the draft back afterwards`() = runTest(dispatcher) {
+        val repository = repo(backgroundScope)
+        repository.signIn("0901234567", "123456")
+        val vm = ChatViewModel(repository, "c1")
+        backgroundScope.launch { vm.state.collect {} }
+        vm.onDraft("first")
+        vm.sendText()
+        advanceUntilIdle()
+        val sent = vm.state.value.messages.last()
+        vm.onDraft("half written")
+        vm.startEdit(sent)
+        assertEquals("first", vm.draft.value)
+        vm.onDraft(" ")
+        vm.sendText()
+        assertEquals("An empty text is not saved", sent.id, vm.editing.value?.id)
+        vm.onDraft("changed ")
+        vm.sendText()
+        val changed = vm.state.value.messages.last()
+        assertEquals(MessageBody.Text("changed") to true, changed.body to changed.edited)
+        assertNull(vm.editing.value)
+        assertEquals("half written", vm.draft.value)
+
+        vm.startEdit(changed)
+        vm.recall(changed.id)
+        assertNull(vm.editing.value)
+        assertEquals(MessageBody.Recalled, vm.state.value.messages.last().body)
+        vm.delete(changed.id)
+        assertTrue(vm.state.value.messages.none { it.id == changed.id })
+    }
+
+    @Test
+    fun `an edit that fails keeps what was typed`() = runTest(dispatcher) {
+        val fake = repo(backgroundScope)
+        fake.signIn("0901234567", "123456")
+        val offline = object : ChatRepository by fake {
+            override suspend fun editMessage(conversationId: String, messageId: String, text: String) = throw java.io.IOException("offline")
+        }
+        val vm = ChatViewModel(offline, "c1")
+        backgroundScope.launch { vm.state.collect {} }
+        var failures = 0
+        backgroundScope.launch { vm.failures.collect { failures++ } }
+        vm.startEdit(Message("m", "c1", "me", MessageBody.Text("old"), 1))
+        vm.onDraft("new")
+        vm.sendText()
+        assertEquals(1, failures)
+        assertEquals("new", vm.draft.value)
+        assertEquals("m", vm.editing.value?.id)
+    }
+
+    @Test
+    fun `which actions a message offers`() {
+        fun actions(body: MessageBody = MessageBody.Text("x"), sender: String = "me", status: MessageStatus = MessageStatus.Sent) =
+            Message("m", "c1", sender, body, 1, status).actionsFor("me")
+        assertEquals(listOf(MessageAction.Edit, MessageAction.Recall, MessageAction.Delete), actions(status = MessageStatus.Seen))
+        assertEquals(listOf(MessageAction.Recall, MessageAction.Delete), actions(MessageBody.Voice(3)))
+        assertEquals(listOf(MessageAction.Delete), actions(sender = "u1"))
+        assertEquals(listOf(MessageAction.Delete), actions(MessageBody.Recalled))
+        assertEquals(listOf(MessageAction.Delete), actions(status = MessageStatus.Failed))
+        assertEquals(emptyList<MessageAction>(), actions(status = MessageStatus.Sending))
     }
 
     @Test

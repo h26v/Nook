@@ -18,6 +18,8 @@ import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.KSerializer
@@ -26,6 +28,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import retrofit2.HttpException
+import retrofit2.Response
 import vn.ltdd.nook.data.Attachment
 import vn.ltdd.nook.data.AuthResult
 import vn.ltdd.nook.data.CallLog
@@ -116,6 +119,7 @@ class RemoteChatRepository(
 
     /** Sends that failed, keyed by the local message id, so they can be retried with the same clientId. */
     private val failedSends = ConcurrentHashMap<String, PendingSend>()
+    private val uploads = ConcurrentHashMap<String, Mutex>()
 
     private class PendingSend(val conversationId: String, val clientId: String, val work: suspend () -> Unit)
 
@@ -323,7 +327,12 @@ class RemoteChatRepository(
         }
 
     private suspend fun loadHistory(conversationId: String) {
+        val before = _messages.value[conversationId].orEmpty()
         val page = runCatching { api.messages(conversationId) }.getOrNull() ?: return
+        // Deleted on another phone of ours while this one was offline.
+        val ids = page.map { it.id }.toSet()
+        val from = page.firstOrNull()?.sentAt ?: Long.MIN_VALUE
+        before.filter { !it.id.startsWith(LOCAL) && it.sentAt >= from && it.id !in ids }.forEach { dropMessage(conversationId, it.id) }
         page.forEach { upsert(it.toModel(baseUrl), it.clientId) }
     }
 
@@ -341,12 +350,12 @@ class RemoteChatRepository(
     override suspend fun sendAttachment(conversationId: String, attachment: Attachment) {
         val clientId = newClientId()
         addLocal(conversationId, clientId, attachment.toBody(attachment.localUri))
-        attempt(conversationId, clientId) {
-            val bytes = attachment.read()
-            val target = api.createUpload(UploadRequest(attachment.fileName, attachment.mimeType, bytes.size.toLong()))
-            upload(target.uploadUrl, bytes, attachment.mimeType)
-            val body = attachment.toBody(target.fileUrl).toDto(attachment.width, attachment.height)!!
-            deliver(conversationId, clientId, body)
+        // One upload at a time per chat (a Mutex is first come, first served), so several photos arrive in order.
+        uploads.getOrPut(conversationId) { Mutex() }.withLock {
+            attempt(conversationId, clientId) {
+                val body = attachment.toBody(upload(attachment)).toDto(attachment.width, attachment.height)!!
+                deliver(conversationId, clientId, body)
+            }
         }
     }
 
@@ -366,13 +375,59 @@ class RemoteChatRepository(
         }
     }
 
+    override suspend fun editMessage(conversationId: String, messageId: String, text: String) =
+        onMessageChanged(api.editMessage(conversationId, messageId, EditMessageRequest(text)))
+
+    override suspend fun recallMessage(conversationId: String, messageId: String) =
+        onMessageChanged(api.recallMessage(conversationId, messageId))
+
+    override suspend fun deleteMessage(conversationId: String, messageId: String) {
+        // The server never got a message that failed to send.
+        if (!messageId.startsWith(LOCAL)) api.hideMessage(conversationId, messageId).orThrow()
+        failedSends.remove(messageId)
+        onMessageHidden(conversationId, messageId)
+    }
+
+    /** An edited or recalled message. One we do not show (not loaded, or deleted here) stays that way. */
+    private fun onMessageChanged(dto: MessageDto) {
+        val message = dto.toModel(baseUrl)
+        _messages.update { all ->
+            val list = all[message.conversationId] ?: return@update all
+            all + (message.conversationId to list.map { if (it.id == message.id) message.copy(status = maxOf(it.status, message.status)) else it })
+        }
+        updateConversation(message.conversationId) { if (it.lastMessage?.id == message.id) it.copy(lastMessage = message) else it }
+    }
+
+    private suspend fun onMessageHidden(conversationId: String, messageId: String) {
+        dropMessage(conversationId, messageId)
+        // The inbox shows the message before it now. That one may not be loaded here, so the server says which it is.
+        if (_conversations.value.firstOrNull { it.id == conversationId }?.lastMessage?.id != messageId) return
+        updateConversation(conversationId) { it.copy(lastMessage = _messages.value[conversationId]?.lastOrNull()) }
+        runCatching { api.conversation(conversationId) }.onSuccess { onConversationUpdated(it) }
+    }
+
+    private fun dropMessage(conversationId: String, messageId: String) =
+        _messages.update { all -> all[conversationId]?.let { list -> all + (conversationId to list.filter { it.id != messageId }) } ?: all }
+
+    private fun Response<Unit>.orThrow() {
+        if (!isSuccessful) throw HttpException(this)
+    }
+
     override fun retry(conversationId: String, messageId: String) {
         val pending = failedSends.remove(messageId) ?: return
         setStatus(pending.conversationId, messageId, MessageStatus.Sending)
         scope.launch { attempt(pending.conversationId, pending.clientId, pending.work) }
     }
 
-    private suspend fun upload(url: String, bytes: ByteArray, mimeType: String) = withContext(Dispatchers.IO) {
+    /** @return the URL the file can be read at. */
+    private suspend fun upload(attachment: Attachment): String {
+        val bytes = attachment.read()
+        val target = api.createUpload(UploadRequest(attachment.fileName, attachment.mimeType, bytes.size.toLong()))
+        put(target.uploadUrl, bytes, attachment.mimeType)
+        return target.fileUrl
+    }
+
+    private suspend fun put(url: String, bytes: ByteArray, mimeType: String) = withContext(Dispatchers.IO) {
         val request = Request.Builder().url(url).put(bytes.toRequestBody(mimeType.toMediaTypeOrNull())).build()
         base.newCall(request).execute().use { res -> if (!res.isSuccessful) throw IOException("upload failed: ${res.code}") }
     }
@@ -497,6 +552,32 @@ class RemoteChatRepository(
     override suspend fun addMembers(conversationId: String, memberIds: List<String>) =
         onConversationUpdated(api.addMembers(conversationId, MembersRequest(memberIds.distinct())))
 
+    override suspend fun renameGroup(conversationId: String, title: String) =
+        onConversationUpdated(api.updateGroup(conversationId, UpdateGroupRequest(title = title.trim())))
+
+    override suspend fun setGroupPhoto(conversationId: String, photo: Attachment?) =
+        onConversationUpdated(api.updateGroup(conversationId, UpdateGroupRequest(avatarUrl = photo?.let { upload(it) }.orEmpty())))
+
+    override suspend fun removeMember(conversationId: String, userId: String) {
+        api.removeMember(conversationId, userId).orThrow()
+        updateConversation(conversationId) { it.copy(memberIds = it.memberIds - userId) }
+    }
+
+    override suspend fun leaveGroup(conversationId: String) {
+        val me = _currentUser.value ?: throw IOException("not signed in")
+        api.removeMember(conversationId, me.id).orThrow()
+        removeConversation(conversationId)
+    }
+
+    /** We left the group, or were removed from it. */
+    private fun removeConversation(id: String) {
+        _conversations.update { list -> list.filter { it.id != id } }
+        _messages.update { it - id }
+        // If we are added back, the history is loaded again.
+        loaded.remove(id)
+        failedSends.values.removeAll { it.conversationId == id }
+    }
+
     private fun putConversation(conv: Conversation) {
         _conversations.update { list -> if (list.any { it.id == conv.id }) list.map { if (it.id == conv.id) conv else it } else listOf(conv) + list }
     }
@@ -605,6 +686,9 @@ class RemoteChatRepository(
         when (frame.type) {
             "message.new" -> onNewMessage(decode(MessageDto.serializer()))
             "conversation.updated" -> onConversationUpdated(decode(ConversationDto.serializer()))
+            "conversation.removed" -> removeConversation(decode(ConversationRemovedEvent.serializer()).conversationId)
+            "message.updated" -> onMessageChanged(decode(MessageDto.serializer()))
+            "message.hidden" -> decode(MessageHiddenEvent.serializer()).let { onMessageHidden(it.conversationId, it.messageId) }
             "message.status" -> {
                 val e = decode(StatusEvent.serializer())
                 setStatus(e.conversationId, e.messageId, ApiMappers.statusOf(e.status))

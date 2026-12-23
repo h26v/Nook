@@ -2,17 +2,21 @@ package vn.ltdd.nook.ui.screens
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import vn.ltdd.nook.data.Attachment
+import vn.ltdd.nook.data.MessageStatus
 import vn.ltdd.nook.media.AttachmentSource
 import vn.ltdd.nook.data.CallLog
 import vn.ltdd.nook.data.ChatRepository
@@ -29,6 +33,17 @@ data class ChatState(
     /** Messages and calls of this conversation together, oldest first. */
     val timeline: List<TimelineItem> = emptyList(),
 )
+
+enum class MessageAction { Edit, Recall, Delete }
+
+/** What the current user can do with a message: change or take back their own, and delete any for themselves. */
+fun Message.actionsFor(meId: String): List<MessageAction> = when {
+    status == MessageStatus.Sending -> emptyList()
+    // It never reached the server, so there is nothing to change there.
+    status == MessageStatus.Failed || senderId != meId || body == MessageBody.Recalled -> listOf(MessageAction.Delete)
+    body is MessageBody.Text -> listOf(MessageAction.Edit, MessageAction.Recall, MessageAction.Delete)
+    else -> listOf(MessageAction.Recall, MessageAction.Delete)
+}
 
 /** One entry in a chat. */
 sealed interface TimelineItem {
@@ -91,6 +106,15 @@ class ChatViewModel(
     private val _draft = MutableStateFlow("")
     val draft: StateFlow<String> = _draft.asStateFlow()
 
+    /** The message whose text is in the composer to be changed, or null when writing a new one. */
+    private val _editing = MutableStateFlow<Message?>(null)
+    val editing: StateFlow<Message?> = _editing.asStateFlow()
+    private var draftBeforeEdit = ""
+
+    /** Fires when editing, recalling or deleting did not reach the server. */
+    private val _failures = Channel<Unit>(Channel.CONFLATED)
+    val failures: Flow<Unit> = _failures.receiveAsFlow()
+
     private var attachmentSeed = 0
 
     /** Seconds recorded so far, or null when not recording. Lives here so rotation does not stop a recording. */
@@ -108,12 +132,61 @@ class ChatViewModel(
     fun sendText() {
         val text = _draft.value.trim()
         if (text.isEmpty()) return
+        val edited = _editing.value
+        if (edited != null) return saveEdit(edited, text)
         _draft.value = ""
         send(MessageBody.Text(text))
     }
 
-    /** A photo from the Photo Picker or the camera. */
-    fun sendPhotoUri(uri: String) = sendAttachment { media?.photo(uri) }
+    /** Puts the text of [message] in the composer. What was being written comes back afterwards. */
+    fun startEdit(message: Message) {
+        val text = (message.body as? MessageBody.Text)?.text ?: return
+        if (_editing.value == null) draftBeforeEdit = _draft.value
+        _draft.value = text
+        _editing.value = message
+    }
+
+    fun cancelEdit() {
+        if (_editing.value == null) return
+        _draft.value = draftBeforeEdit
+        _editing.value = null
+    }
+
+    /** Stays in editing mode until the server has the new text, so nothing typed is lost when that fails. */
+    private fun saveEdit(message: Message, text: String) {
+        if (text == (message.body as? MessageBody.Text)?.text) return cancelEdit()
+        act {
+            repository.editMessage(conversationId, message.id, text)
+            if (_editing.value?.id == message.id) cancelEdit()
+        }
+    }
+
+    /** Takes a message back for everyone. */
+    fun recall(messageId: String) = act {
+        repository.recallMessage(conversationId, messageId)
+        if (_editing.value?.id == messageId) cancelEdit()
+    }
+
+    /** Deletes a message for the current user only. */
+    fun delete(messageId: String) = act {
+        repository.deleteMessage(conversationId, messageId)
+        if (_editing.value?.id == messageId) cancelEdit()
+    }
+
+    private fun act(block: suspend () -> Unit) {
+        viewModelScope.launch { runCatching { block() }.onFailure { _failures.trySend(Unit) } }
+    }
+
+    /** Photos from the Photo Picker or the camera. Each becomes a message of its own, in this order. */
+    fun sendPhotoUris(uris: List<String>) {
+        viewModelScope.launch {
+            // Preparing a photo takes a moment, so each one shows up as soon as it is ready.
+            for (uri in uris) {
+                val photo = media?.photo(uri) ?: continue
+                launch { repository.sendAttachment(conversationId, photo) }
+            }
+        }
+    }
 
     /** A document picked with the Storage Access Framework. */
     fun sendFileUri(uri: String) = sendAttachment { media?.file(uri) }

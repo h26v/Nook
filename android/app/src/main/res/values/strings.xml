@@ -74,6 +74,16 @@
     <string name="empty_pane_body">Choose a chat on the left, or start a new one.</string>
 
     <!-- Chat -->
+    <string name="message_edit">Edit</string>
+    <string name="message_recall">Recall for everyone</string>
+    <string name="message_delete">Delete for me</string>
+    <string name="message_recalled">Message recalled</string>
+    <string name="message_edited">edited</string>
+    <string name="editing_message">Editing message</string>
+    <string name="recall_title">Recall this message?</string>
+    <string name="recall_body">Its content is erased for everyone in this chat. This cannot be undone.</string>
+    <string name="delete_message_title">Delete this message for you?</string>
+    <string name="delete_message_body">The others in this chat still see it. This cannot be undone.</string>
     <string name="message_hint">Message</string>
     <string name="send">Send</string>
     <string name="back">Back</string>
@@ -109,6 +119,18 @@
     <string name="group_name_hint">Weekend plans</string>
     <string name="create_group">Create group</string>
     <string name="choose_members">Choose members</string>
+    <string name="group_info">Group</string>
+    <string name="group_owner">Owner</string>
+    <string name="rename_group">Rename group</string>
+    <string name="change_group_photo">Change group photo</string>
+    <string name="remove_group_photo">Remove photo</string>
+    <string name="remove_member">Remove %1$s</string>
+    <string name="remove_member_title">Remove %1$s?</string>
+    <string name="remove_member_body">They stop getting messages from this group. Anyone in it can add them back.</string>
+    <string name="remove_member_action">Remove</string>
+    <string name="leave_group">Leave group</string>
+    <string name="leave_group_title">Leave %1$s?</string>
+    <string name="leave_group_body">The chat disappears from your phone. To come back, someone in the group has to add you.</string>
     <string name="add_members">Add people</string>
     <string name="add_members_none">Everyone in your contacts is already here.</string>
     <plurals name="add_members_count">

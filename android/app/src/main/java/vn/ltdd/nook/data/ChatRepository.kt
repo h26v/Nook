@@ -56,6 +56,15 @@ interface ChatRepository {
     /** Uploads [attachment] and sends it. The message shows at once with the local copy while uploading. */
     suspend fun sendAttachment(conversationId: String, attachment: Attachment)
 
+    /** Changes the text of one of our own messages. Throws when it fails. */
+    suspend fun editMessage(conversationId: String, messageId: String, text: String)
+
+    /** Takes one of our own messages back for everyone. Throws when it fails. */
+    suspend fun recallMessage(conversationId: String, messageId: String)
+
+    /** Deletes a message for the current user only; the others keep it. Throws when it fails. */
+    suspend fun deleteMessage(conversationId: String, messageId: String)
+
     /** Tells the other members that the current user is typing. Implementations may throttle. */
     fun notifyTyping(conversationId: String)
 
@@ -97,6 +106,16 @@ interface ChatRepository {
 
     /** Adds people to an existing group; any member may. People already in it are skipped. Throws when it fails. */
     suspend fun addMembers(conversationId: String, memberIds: List<String>)
+
+    /** Any member may rename a group or change its photo; null removes the photo. Both throw when it fails. */
+    suspend fun renameGroup(conversationId: String, title: String)
+    suspend fun setGroupPhoto(conversationId: String, photo: Attachment?)
+
+    /** Only the owner of a group ([Conversation.ownerId]) may remove others. Throws when it fails. */
+    suspend fun removeMember(conversationId: String, userId: String)
+
+    /** Leaves a group, which then disappears from [conversations]. Throws when it fails. */
+    suspend fun leaveGroup(conversationId: String)
 
     fun updateProfile(name: String, bio: String)
 

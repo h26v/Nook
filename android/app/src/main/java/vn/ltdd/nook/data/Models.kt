@@ -35,6 +35,9 @@ sealed interface MessageBody {
     data class Photo(val hue: Float, val aspect: Float = 1.25f, val caption: String = "", val url: String? = null) : MessageBody
     data class FileDoc(val fileName: String, val sizeBytes: Long, val url: String? = null) : MessageBody
     data class Voice(val seconds: Int, val url: String? = null) : MessageBody
+
+    /** Taken back by the sender; nobody has the content any more. */
+    data object Recalled : MessageBody
 }
 
 /** [Failed] means the server never got the message (no network, upload error). */
@@ -75,6 +78,7 @@ data class Message(
     val body: MessageBody,
     val sentAt: Long,
     val status: MessageStatus = MessageStatus.Sent,
+    val edited: Boolean = false,
 )
 
 data class Conversation(
@@ -90,6 +94,10 @@ data class Conversation(
     val hue: Float = 20f,
     /** Epoch millis; orders conversations that have no messages yet. 0 when unknown. */
     val createdAt: Long = 0,
+    /** Groups only. Without a photo the members' portraits are shown. */
+    val avatarUrl: String? = null,
+    /** Groups only: the member who may remove others. */
+    val ownerId: String? = null,
 ) {
     /** Most recent activity, used to order the inbox: the last message, else when the chat was created. */
     val activityAt: Long get() = lastMessage?.sentAt ?: createdAt.takeIf { it > 0 } ?: Long.MAX_VALUE
