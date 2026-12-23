@@ -37,6 +37,8 @@ import vn.ltdd.nook.ui.screens.GroupMembersViewModel
 import vn.ltdd.nook.ui.screens.InboxViewModel
 import vn.ltdd.nook.ui.screens.LookupResult
 import vn.ltdd.nook.ui.screens.MessageAction
+import vn.ltdd.nook.data.Relation
+import vn.ltdd.nook.ui.screens.FriendsViewModel
 import vn.ltdd.nook.ui.screens.PeopleViewModel
 import vn.ltdd.nook.ui.screens.SearchText
 import vn.ltdd.nook.ui.screens.TimelineItem
@@ -154,9 +156,32 @@ class ViewModelsTest {
         vm.lookup()
         val found = vm.state.value.lookup as LookupResult.Found
         assertEquals(listOf("u8"), found.users.map { it.id })
-        assertFalse("u8" in vm.state.value.contactIds)
-        vm.addContact("u8")
-        assertTrue("u8" in vm.state.value.contactIds)
+    }
+
+    @Test
+    fun `asking, taking back, accepting and unfriending`() = runTest(dispatcher) {
+        val repository = repo(backgroundScope)
+        repository.signIn("0901234567", "123456")
+        val vm = FriendsViewModel(repository)
+        backgroundScope.launch { vm.state.collect {} }
+        fun relation(id: String) = vm.state.value.relationTo(id)
+
+        assertEquals(listOf(Relation.None, Relation.Incoming, Relation.Friend), listOf("u8", "u9", "u1").map(::relation))
+        vm.ask("u8")
+        assertEquals(Relation.Outgoing, relation("u8"))
+        vm.removeRequest("u8")
+        assertEquals(Relation.None, relation("u8"))
+        vm.accept("u9")
+        assertEquals(Relation.Friend, relation("u9"))
+        vm.unfriend("u9")
+        assertEquals(Relation.None, relation("u9"))
+        // Nobody asked: it fails, says so once, and nothing changes.
+        vm.accept("u8")
+        assertTrue(vm.state.value.failed)
+        assertEquals(Relation.None, relation("u8"))
+        assertEquals(emptySet<String>(), vm.state.value.busy)
+        vm.errorShown()
+        assertFalse(vm.state.value.failed)
     }
 
     @Test
@@ -175,8 +200,6 @@ class ViewModelsTest {
         vm.onQuery(" @NgocTram")
         vm.lookup()
         assertEquals(listOf("u8"), (vm.state.value.lookup as LookupResult.Found).users.map { it.id })
-        vm.addContact("u8")
-        assertTrue(vm.state.value.contacts.any { it.id == "u8" })
     }
 
     @Test

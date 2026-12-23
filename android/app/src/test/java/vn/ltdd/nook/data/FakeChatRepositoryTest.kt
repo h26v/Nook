@@ -3,6 +3,7 @@ package vn.ltdd.nook.data
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -104,10 +105,29 @@ class FakeChatRepositoryTest {
     @Test
     fun `opening a direct chat reuses the existing one or creates a new one`() = runRepo { repo ->
         assertEquals("c1", repo.openDirect("u1"))
-        val created = repo.openDirect("u8")
+        repo.acceptFriend("u9")
+        val created = repo.openDirect("u9")
         assertNotEquals("c1", created)
-        assertTrue("u8" in repo.contactIds.value)
-        assertEquals(created, repo.openDirect("u8"))
+        assertEquals(created, repo.openDirect("u9"))
+        assertTrue("strangers cannot start a chat", runCatching { repo.openDirect("u8") }.isFailure)
+    }
+
+    @Test
+    fun `friend requests can be sent, taken back, declined and accepted`() = runRepo { repo ->
+        fun requests() = repo.friendRequests.value.map { it.userId to it.incoming }
+        assertEquals(listOf("u9" to true), requests())
+        repo.requestFriend("u8")
+        repo.requestFriend("u8")
+        assertEquals(listOf("u8" to false, "u9" to true), requests())
+        assertTrue("not ours to accept", runCatching { repo.acceptFriend("u8") }.isFailure)
+        repo.removeFriendRequest("u8")
+        assertEquals(listOf("u9" to true), requests())
+        // Asking someone who already asked us is a yes.
+        repo.requestFriend("u9")
+        assertEquals(emptyList<Any>(), requests())
+        assertTrue("u9" in repo.friendIds.value)
+        repo.removeFriend("u9")
+        assertFalse("u9" in repo.friendIds.value)
     }
 
     @Test

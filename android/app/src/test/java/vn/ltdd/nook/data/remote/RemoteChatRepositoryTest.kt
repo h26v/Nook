@@ -30,6 +30,8 @@ import vn.ltdd.nook.data.Attachment
 import vn.ltdd.nook.data.AuthResult
 import vn.ltdd.nook.data.CallDirection
 import vn.ltdd.nook.data.CallSignal
+import vn.ltdd.nook.data.FriendNews
+import vn.ltdd.nook.data.FriendRequest
 import vn.ltdd.nook.data.MessageBody
 import vn.ltdd.nook.data.MessageStatus
 import vn.ltdd.nook.data.User
@@ -61,6 +63,7 @@ class RemoteChatRepositoryTest {
         routes["POST /auth/signin"] = { json(AuthResponse.serializer(), AuthResponse("access1", "refresh1", me)) }
         routes["GET /users/known"] = { json("[]") }
         routes["GET /contacts"] = { json("[]") }
+        routes["GET /friend-requests"] = { json("[]") }
         routes["GET /conversations"] = { json("[]") }
         routes["GET /calls"] = { json("[]") }
         server.dispatcher = object : Dispatcher() {
@@ -108,7 +111,7 @@ class RemoteChatRepositoryTest {
         assertEquals(Tokens("access1", "refresh1"), tokens.current)
         assertEquals("me", repo.currentUser.value?.id)
         assertEquals(listOf("c1"), repo.conversations.value.map { it.id })
-        assertEquals(setOf("u8"), repo.contactIds.value)
+        assertEquals(setOf("u8"), repo.friendIds.value)
         assertEquals("Tram", repo.users.value["u8"]?.name)
         // The phone number is sent normalized.
         val signIn = requests.first { it.url.encodedPath == "/auth/signin" }
@@ -515,34 +518,88 @@ class RemoteChatRepositoryTest {
             val found = if (req.url.queryParameter("q") == "tra") listOf(tram.copy(phone = "", username = "tram")) else emptyList()
             json(ApiJson.encodeToString(found))
         }
-        routes["POST /contacts"] = { noContent() }
+        routes["POST /friend-requests"] = { json(FriendDto.serializer(), FriendDto(tram.copy(phone = "", username = "tram"), "outgoing", 5)) }
         val repo = repo()
         repo.signIn("0901234567", "123456")
 
         assertEquals(emptyList<Any>(), repo.searchUsers("nobody"))
         val found = repo.searchUsers("tra").single()
         assertEquals("tram" to "", found.username to found.phone)
-        repo.addContact("u8")
-        eventually { requests.any { it.method == "POST" && it.url.encodedPath == "/contacts" } }
-        assertFalse(requests.first { it.method == "POST" && it.url.encodedPath == "/contacts" }.body!!.utf8().contains("phone"))
-        assertEquals(setOf("u8"), repo.contactIds.value)
+        repo.requestFriend("u8")
+        assertFalse(requests.last { it.method == "POST" }.body!!.utf8().contains("phone"))
+        assertEquals(listOf(FriendRequest("u8", incoming = false, sentAt = 5)), repo.friendRequests.value)
+        assertEquals(emptySet<String>(), repo.friendIds.value)
 
         routes["POST /conversations/direct"] = { json(ConversationDto.serializer(), ConversationDto("c9", false, memberIds = listOf("me", "u8"))) }
         repo.findByPhone("+84888999000")
         repo.searchUsers("tra")
         assertEquals("A number we typed stays known", "+84888999000", repo.users.value["u8"]?.phone)
+        repo.requestFriend("u8")
+        assertTrue(requests.last { it.method == "POST" }.body!!.utf8().contains("+84888999000"))
         repo.openDirect("u8")
-        assertTrue(requests.first { it.url.encodedPath == "/conversations/direct" }.body!!.utf8().contains("+84888999000"))
+        assertTrue(requests.last { it.method == "POST" }.body!!.utf8().contains("+84888999000"))
     }
 
     @Test
-    fun `a contact the server did not save is taken back`() = runBlocking {
-        routes["POST /contacts"] = { json("""{"error":"boom"}""", 500) }
+    fun `friend requests are loaded, answered and refused by the server`() = runBlocking {
+        val minh = UserDto("u1", "Minh", username = "minh")
+        routes["GET /friend-requests"] = { json(ApiJson.encodeToString(listOf(FriendDto(tram, "incoming", 9), FriendDto(minh, "outgoing", 3)))) }
+        routes["POST /friend-requests/u8/accept"] = { json(FriendDto.serializer(), FriendDto(tram, "friend", 10)) }
+        routes["DELETE /friend-requests/u1"] = { noContent() }
+        routes["DELETE /contacts/u8"] = { noContent() }
         val repo = repo()
         repo.signIn("0901234567", "123456")
-        repo.addContact("u8")
-        eventually { requests.any { it.method == "POST" && it.url.encodedPath == "/contacts" } }
-        eventually { repo.contactIds.value.isEmpty() }
+        assertEquals(listOf("u8" to true, "u1" to false), repo.friendRequests.value.map { it.userId to it.incoming })
+        assertEquals("Minh", repo.users.value["u1"]?.name)
+
+        repo.acceptFriend("u8")
+        assertEquals(setOf("u8"), repo.friendIds.value)
+        repo.removeFriendRequest("u1")
+        assertEquals(emptyList<FriendRequest>(), repo.friendRequests.value)
+        repo.removeFriend("u8")
+        assertEquals(emptySet<String>(), repo.friendIds.value)
+    }
+
+    @Test
+    fun `accepting a request that was taken back removes it`() = runBlocking {
+        routes["GET /friend-requests"] = { json(ApiJson.encodeToString(listOf(FriendDto(tram, "incoming", 9)))) }
+        val repo = repo()
+        repo.signIn("0901234567", "123456")
+        assertTrue(runCatching { repo.acceptFriend("u8") }.isFailure) // 404
+        assertEquals(emptyList<FriendRequest>(), repo.friendRequests.value)
+        assertEquals(emptySet<String>(), repo.friendIds.value)
+    }
+
+    @Test
+    fun `pushed changes about friends update the lists and announce what is news`() = runBlocking {
+        val repo = repo()
+        repo.signIn("0901234567", "123456")
+        val news = CopyOnWriteArrayList<FriendNews>()
+        val job = scope.launch(Dispatchers.Unconfined) { repo.friendNews.collect { news += it } }
+        suspend fun push(relation: String) = repo.handle(frame("friend.updated", ApiJson.encodeToString(FriendDto.serializer(), FriendDto(tram, relation, 7))))
+
+        push("incoming")
+        push("incoming")
+        assertEquals(listOf(FriendRequest("u8", incoming = true, sentAt = 7)), repo.friendRequests.value)
+        // We accepted on another phone: no news.
+        push("friend")
+        assertEquals(setOf("u8"), repo.friendIds.value)
+        push("none")
+        push("outgoing")
+        push("friend")
+        eventually { news.size == 2 }
+        assertTrue(news[0] is FriendNews.Requested && news[1] is FriendNews.Accepted)
+        assertEquals("Tram", news[0].user.name)
+
+        // Missed while offline: found out after reconnecting.
+        push("outgoing")
+        val minh = UserDto("u1", "Minh", username = "minh")
+        routes["GET /contacts"] = { json(ApiJson.encodeToString(listOf(tram))) }
+        routes["GET /friend-requests"] = { json(ApiJson.encodeToString(listOf(FriendDto(minh, "incoming", 9)))) }
+        repo.catchUp()
+        eventually { news.size == 4 }
+        assertEquals(listOf("Tram" to true, "Minh" to false), news.drop(2).map { it.user.name to (it is FriendNews.Accepted) })
+        job.cancel()
     }
 
     @Test

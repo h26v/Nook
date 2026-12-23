@@ -49,9 +49,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -102,8 +99,7 @@ sealed interface LookupResult {
 }
 
 data class PeopleState(
-    val contacts: List<User> = emptyList(),
-    val contactIds: Set<String> = emptySet(),
+    val friends: List<User> = emptyList(),
     /** What was typed to find someone: a username or a phone number. */
     val query: String = "",
     val lookup: LookupResult = LookupResult.Idle,
@@ -120,8 +116,8 @@ class PeopleViewModel(private val repository: ChatRepository) : ViewModel() {
     /** The lookup in progress. Typing on or searching again replaces it, so an old answer never shows up late. */
     private var lookupJob: Job? = null
 
-    val state: StateFlow<PeopleState> = combine(form, repository.users, repository.contactIds) { f, users, ids ->
-        f.copy(contacts = ids.mapNotNull { users[it] }.sortedWith(compareBy(SearchText.vietnameseOrder) { it.shortName }), contactIds = ids)
+    val state: StateFlow<PeopleState> = combine(form, repository.users, repository.friendIds) { f, users, ids ->
+        f.copy(friends = ids.mapNotNull { users[it] }.sortedWith(compareBy(SearchText.vietnameseOrder) { it.shortName }))
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PeopleState())
 
     /** Suggests people while a username is typed. A phone number is only looked up when asked for ([lookup]). */
@@ -171,8 +167,6 @@ class PeopleViewModel(private val repository: ChatRepository) : ViewModel() {
         form.update { it.copy(lookup = result) }
     }
 
-    fun addContact(userId: String) = repository.addContact(userId)
-
     /** Opens (or creates) the direct chat, then calls [onOpened] with its id. Network errors are ignored. */
     fun openDirect(userId: String, onOpened: (String) -> Unit) {
         viewModelScope.launch { runCatching { repository.openDirect(userId) }.onSuccess(onOpened) }
@@ -214,8 +208,10 @@ internal fun TopBar(title: String, onBack: () -> Unit) {
 }
 
 @Composable
-fun NewChatScreen(viewModel: PeopleViewModel, onBack: () -> Unit, onOpenChat: (String) -> Unit, onNewGroup: () -> Unit) {
+fun NewChatScreen(viewModel: PeopleViewModel, friends: FriendsViewModel, onBack: () -> Unit, onOpenChat: (String) -> Unit, onNewGroup: () -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val friendsState by friends.state.collectAsStateWithLifecycle()
+    FriendErrors(friendsState, friends::errorShown)
     val listState = rememberLazyListState()
     val error = when (state.lookup) {
         LookupResult.InvalidPhone -> R.string.error_phone_invalid
@@ -272,12 +268,13 @@ fun NewChatScreen(viewModel: PeopleViewModel, onBack: () -> Unit, onOpenChat: (S
                             ) {
                                 result.users.forEach { user ->
                                     key(user.id) {
-                                        FoundCard(
+                                        FriendCard(
                                             user,
-                                            isContact = user.id in state.contactIds,
+                                            friendsState.relationTo(user.id),
+                                            friends,
+                                            busy = user.id in friendsState.busy,
                                             typed = Usernames.searchTerm(state.query).orEmpty(),
                                             onMessage = { viewModel.openDirect(user.id, onOpenChat) },
-                                            onAdd = { viewModel.addContact(user.id) },
                                         )
                                     }
                                 }
@@ -287,6 +284,12 @@ fun NewChatScreen(viewModel: PeopleViewModel, onBack: () -> Unit, onOpenChat: (S
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = Nook.Mist,
                                 modifier = Modifier.padding(top = 16.dp, start = 4.dp),
+                            )
+                            LookupResult.Idle -> Text(
+                                stringResource(R.string.find_friend_explained),
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = Nook.Mist,
+                                modifier = Modifier.padding(top = 12.dp, start = 4.dp),
                             )
                             else -> Spacer(Modifier.height(0.dp))
                         }
@@ -313,11 +316,13 @@ fun NewChatScreen(viewModel: PeopleViewModel, onBack: () -> Unit, onOpenChat: (S
                         Icon(NookIcons.ChevronRight, null, tint = Nook.Mist, modifier = Modifier.size(18.dp))
                     }
                     Spacer(Modifier.height(26.dp))
-                    Text(stringResource(R.string.contacts_title), style = MaterialTheme.typography.titleMedium, color = Nook.Mist)
-                    Spacer(Modifier.height(6.dp))
+                    if (state.friends.isNotEmpty()) {
+                        Text(stringResource(R.string.friends_title), style = MaterialTheme.typography.titleMedium, color = Nook.Mist)
+                        Spacer(Modifier.height(6.dp))
+                    }
                 }
             }
-            items(state.contacts, key = { it.id }) { u ->
+            items(state.friends, key = { it.id }) { u ->
                 PersonRow(u, onClick = { viewModel.openDirect(u.id, onOpenChat) }, modifier = Modifier.scrollReveal(listState, u.id))
             }
         }
@@ -325,47 +330,10 @@ fun NewChatScreen(viewModel: PeopleViewModel, onBack: () -> Unit, onOpenChat: (S
 }
 
 @Composable
-private fun FoundCard(user: User, isContact: Boolean, typed: String, onMessage: () -> Unit, onAdd: () -> Unit) {
-    val inContacts = stringResource(R.string.in_contacts)
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(24.dp))
-            .background(Nook.Ink2)
-            .border(1.dp, Nook.Line, RoundedCornerShape(24.dp))
-            .padding(14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Avatar(user, 52.dp)
-        Spacer(Modifier.width(14.dp))
-        Column(Modifier.weight(1f)) {
-            Text(user.name, style = MaterialTheme.typography.titleMedium, color = Nook.Bone)
-            Text(
-                buildAnnotatedString {
-                    val username = Usernames.display(user.username)
-                    append(username)
-                    // The part that was typed stands out, to show why this person is suggested.
-                    val start = if (typed.isEmpty()) -1 else username.indexOf(typed)
-                    if (start >= 0) addStyle(SpanStyle(color = Nook.Bone, fontWeight = FontWeight.Bold), start, start + typed.length)
-                    if (isContact) append(" · $inContacts")
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = if (isContact) Nook.Sea else Nook.Mist,
-            )
-        }
-        if (!isContact) {
-            IconCircle(NookIcons.Plus, stringResource(R.string.action_add_contact), onAdd, size = 42.dp)
-            Spacer(Modifier.width(8.dp))
-        }
-        IconCircle(NookIcons.Chat, stringResource(R.string.action_message), onMessage, size = 42.dp, background = Nook.Bone, tint = Nook.Ink, bordered = false)
-    }
-}
-
-@Composable
 fun NewGroupScreen(viewModel: PeopleViewModel, onBack: () -> Unit, onCreated: (String) -> Unit) {
     val state by viewModel.state.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
-    val chosen = state.contacts.filter { it.id in state.selected }
+    val chosen = state.friends.filter { it.id in state.selected }
     Box(Modifier.fillMaxSize().background(Nook.Ink).imePadding()) {
         Column(Modifier.fillMaxSize()) {
             TopBar(stringResource(R.string.new_group), onBack)
@@ -394,9 +362,10 @@ fun NewGroupScreen(viewModel: PeopleViewModel, onBack: () -> Unit, onCreated: (S
                             }
                         }
                         Spacer(Modifier.height(6.dp))
+                        if (state.friends.isEmpty()) Text(stringResource(R.string.group_needs_friends), style = MaterialTheme.typography.bodyMedium, color = Nook.Mist)
                     }
                 }
-                items(state.contacts, key = { it.id }) { u ->
+                items(state.friends, key = { it.id }) { u ->
                     val checked = u.id in state.selected
                     PersonRow(u, onClick = { viewModel.toggle(u.id) }, modifier = Modifier.scrollReveal(listState, u.id)) {
                         CheckCircle(checked)

@@ -44,8 +44,10 @@ class FakeChatRepository(
         User("u5", "Võ Gia Bảo", "+84966554433", "Tester bất đắc dĩ", hue = 205f, username = "vogiabao"),
         User("u6", "Đặng Khánh Linh", "+84355667788", hue = 45f, online = true, username = "dangkhanhlinh"),
         User("u7", "Bùi Tuấn Kiệt", "+84702223344", hue = 120f, username = "buituankiet"),
-        // Not in contacts yet: used to demo "add a user by phone number or username".
+        // Not a friend yet: used to demo "find someone and send a friend request". Accepts after a moment.
         User("u8", "Hồ Ngọc Trâm", "+84888999000", "Mới dùng Nook", hue = 300f, username = "hongoctram"),
+        // Has sent us a friend request.
+        User("u9", "Phan Nhật Nam", "+84399887766", "Bạn cùng lớp", hue = 90f, username = "phannhatnam"),
     )
 
     /** Demo passwords keyed by phone number (only ever held in memory by this mock). */
@@ -58,11 +60,14 @@ class FakeChatRepository(
     override val sessionReady: StateFlow<Boolean> = _sessionReady.asStateFlow()
 
     // Like the real back end, a stranger's phone number stays hidden until someone looks them up by it.
-    private val _users = MutableStateFlow(seedUsers.associate { it.id to if (it.id == "u8") it.copy(phone = "") else it })
+    private val _users = MutableStateFlow(seedUsers.associate { it.id to if (it.id == "u8" || it.id == "u9") it.copy(phone = "") else it })
     override val users: StateFlow<Map<String, User>> = _users.asStateFlow()
 
-    private val _contactIds = MutableStateFlow(setOf("u1", "u2", "u3", "u4", "u5", "u6", "u7"))
-    override val contactIds: StateFlow<Set<String>> = _contactIds.asStateFlow()
+    private val _friendIds = MutableStateFlow(setOf("u1", "u2", "u3", "u4", "u5", "u6", "u7"))
+    override val friendIds: StateFlow<Set<String>> = _friendIds.asStateFlow()
+
+    private val _friendRequests = MutableStateFlow(listOf(FriendRequest("u9", incoming = true, sentAt = now() - 90 * minute)))
+    override val friendRequests: StateFlow<List<FriendRequest>> = _friendRequests.asStateFlow()
 
     private val _messages = MutableStateFlow<Map<String, List<Message>>>(emptyMap())
     private val _conversations = MutableStateFlow<List<Conversation>>(emptyList())
@@ -264,16 +269,41 @@ class FakeChatRepository(
 
     private fun isTaken(username: String) = seedUsers.any { it.username == username && it.id != me.id }
 
-    override fun addContact(userId: String) {
-        _contactIds.update { it + userId }
+    override suspend fun requestFriend(userId: String) {
+        val request = _friendRequests.value.firstOrNull { it.userId == userId }
+        when {
+            userId in _friendIds.value || request?.incoming == false -> Unit
+            request != null -> acceptFriend(userId)
+            else -> {
+                _friendRequests.update { listOf(FriendRequest(userId, incoming = false, sentAt = now())) + it }
+                if (simulateReplies) scope.launch {
+                    delay(4_000)
+                    if (_friendRequests.value.any { it.userId == userId }) becomeFriends(userId)
+                }
+            }
+        }
     }
+
+    override suspend fun acceptFriend(userId: String) {
+        check(_friendRequests.value.any { it.userId == userId && it.incoming }) { "no request" }
+        becomeFriends(userId)
+    }
+
+    private fun becomeFriends(userId: String) {
+        _friendRequests.update { list -> list.filter { it.userId != userId } }
+        _friendIds.update { it + userId }
+    }
+
+    override suspend fun removeFriendRequest(userId: String) = _friendRequests.update { list -> list.filter { it.userId != userId } }
+
+    override suspend fun removeFriend(userId: String) = _friendIds.update { it - userId }
 
     override suspend fun openDirect(userId: String): String {
         _conversations.value.firstOrNull { !it.isGroup && userId in it.memberIds }?.let { return it.id }
+        check(userId in _friendIds.value) { "not friends" }
         val user = _users.value[userId]
         val conv = Conversation(nextId("c"), listOf("me", userId), isGroup = false, hue = user?.hue ?: 20f)
         _conversations.update { listOf(conv) + it }
-        addContact(userId)
         return conv.id
     }
 

@@ -79,7 +79,9 @@ data class CallLogDto(val id: String, val conversationId: String, val direction:
 @Serializable data class TokenPair(val accessToken: String, val refreshToken: String)
 @Serializable data class UpdateProfileRequest(val name: String? = null, val bio: String? = null, val username: String? = null)
 @Serializable data class ChangePasswordRequest(val currentPassword: String, val newPassword: String)
-@Serializable data class AddContactRequest(val userId: String, val phone: String? = null)
+@Serializable data class AskFriendRequest(val userId: String, val phone: String? = null)
+/** [relation] is "friend", "incoming", "outgoing" or "none". Also pushed as `friend.updated`. */
+@Serializable data class FriendDto(val user: UserDto, val relation: String, val at: Long = 0)
 @Serializable data class DirectRequest(val userId: String, val phone: String? = null)
 @Serializable data class GroupRequest(val title: String, val memberIds: List<String>)
 @Serializable data class MembersRequest(val memberIds: List<String>)

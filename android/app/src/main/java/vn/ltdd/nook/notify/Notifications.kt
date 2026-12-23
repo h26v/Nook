@@ -36,6 +36,7 @@ import vn.ltdd.nook.NookApplication
 import vn.ltdd.nook.R
 import vn.ltdd.nook.call.CallManager
 import vn.ltdd.nook.data.ChatRepository
+import vn.ltdd.nook.data.FriendNews
 import vn.ltdd.nook.data.Message
 import vn.ltdd.nook.data.MessageBody
 
@@ -114,6 +115,12 @@ class BackgroundNotifier(
             }
         }
 
+        scope.launch {
+            repository.friendNews.collect { news ->
+                if (!foreground.value && prefs.enabled.value) showFriendNews(news)
+            }
+        }
+
         calls?.let { calls ->
             scope.launch {
                 calls.incoming.collect { call ->
@@ -181,6 +188,9 @@ class BackgroundNotifier(
             },
         )
         nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_FRIENDS, app.getString(R.string.channel_friends), NotificationManager.IMPORTANCE_DEFAULT),
+        )
+        nm.createNotificationChannel(
             NotificationChannel(CHANNEL_UPDATES, app.getString(R.string.channel_updates), NotificationManager.IMPORTANCE_LOW),
         )
     }
@@ -217,6 +227,32 @@ class BackgroundNotifier(
             .setContentIntent(openChatIntent(message.conversationId))
             .build()
         runCatching { manager.notify(message.conversationId.hashCode(), notification) }
+    }
+
+    @SuppressLint("MissingPermission") // checked by canPost()
+    private fun showFriendNews(news: FriendNews) {
+        if (!canPost()) return
+        // One notification per person: an answer replaces the request.
+        val id = "friend-${news.user.id}".hashCode()
+        val open = PendingIntent.getActivity(
+            app,
+            id,
+            Intent(app, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra(MainActivity.EXTRA_FRIENDS, true),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val text = if (news is FriendNews.Requested) R.string.notification_friend_request else R.string.notification_friend_accepted
+        val notification = NotificationCompat.Builder(app, CHANNEL_FRIENDS)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(news.user.name)
+            .setContentText(app.getString(text))
+            .setCategory(NotificationCompat.CATEGORY_SOCIAL)
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setAutoCancel(true)
+            .setContentIntent(open)
+            .build()
+        runCatching { manager.notify(id, notification) }
     }
 
     @SuppressLint("MissingPermission") // checked by canPost()
@@ -263,6 +299,7 @@ class BackgroundNotifier(
     companion object {
         const val CHANNEL_MESSAGES = "messages"
         const val CHANNEL_CALLS = "calls"
+        const val CHANNEL_FRIENDS = "friends"
         const val CHANNEL_CONNECTION = "connection"
         const val CHANNEL_UPDATES = "updates"
         const val CALL_ID = 2

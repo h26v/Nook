@@ -21,7 +21,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -30,9 +29,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -63,13 +59,11 @@ import vn.ltdd.nook.data.User
 import vn.ltdd.nook.data.Usernames
 import vn.ltdd.nook.ui.components.Avatar
 import vn.ltdd.nook.ui.components.ButtonTone
-import vn.ltdd.nook.ui.components.IconCircle
 import vn.ltdd.nook.ui.components.LanguageToggle
 import vn.ltdd.nook.ui.components.MeshBackground
 import vn.ltdd.nook.ui.components.NookButton
 import vn.ltdd.nook.ui.components.NookIcons
 import vn.ltdd.nook.ui.components.pressable
-import vn.ltdd.nook.ui.components.scrollReveal
 import vn.ltdd.nook.ui.theme.Nook
 import vn.ltdd.nook.update.UpdateState
 
@@ -81,28 +75,6 @@ internal fun TabHeader(title: String, action: (@Composable () -> Unit)? = null) 
     ) {
         Text(title, style = MaterialTheme.typography.headlineLarge, color = Nook.Bone, modifier = Modifier.weight(1f))
         action?.invoke()
-    }
-}
-
-@Composable
-fun ContactsTab(contacts: List<User>, onOpenPerson: (User) -> Unit, onAdd: () -> Unit, bottomPadding: Dp) {
-    val listState = rememberLazyListState()
-    val sorted = contacts.sortedWith(compareByDescending<User> { it.online }.thenBy(SearchText.vietnameseOrder) { it.shortName })
-    LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottomPadding)) {
-        item(key = "h") {
-            TabHeader(stringResource(R.string.contacts_title)) {
-                IconCircle(NookIcons.Plus, stringResource(R.string.action_add_contact), onAdd, size = 48.dp, background = Nook.Bone, tint = Nook.Ink, bordered = false)
-            }
-        }
-        items(sorted, key = { it.id }) { u ->
-            PersonRow(
-                u,
-                onClick = { onOpenPerson(u) },
-                modifier = Modifier.animateItem().scrollReveal(listState, u.id),
-            ) {
-                Text(if (u.phone.isEmpty()) Usernames.display(u.username) else PhoneNumbers.formatVn(u.phone), style = MaterialTheme.typography.labelSmall, color = Nook.Mist)
-            }
-        }
     }
 }
 

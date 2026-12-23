@@ -23,7 +23,12 @@ interface NookApi {
     @GET("users/known") suspend fun knownUsers(): List<UserDto>
 
     @GET("contacts") suspend fun contacts(): List<UserDto>
-    @POST("contacts") suspend fun addContact(@Body body: AddContactRequest): Response<Unit>
+    @DELETE("contacts/{userId}") suspend fun removeFriend(@Path("userId") userId: String): Response<Unit>
+
+    @GET("friend-requests") suspend fun friendRequests(): List<FriendDto>
+    @POST("friend-requests") suspend fun requestFriend(@Body body: AskFriendRequest): FriendDto
+    @POST("friend-requests/{userId}/accept") suspend fun acceptFriend(@Path("userId") userId: String): FriendDto
+    @DELETE("friend-requests/{userId}") suspend fun removeFriendRequest(@Path("userId") userId: String): Response<Unit>
 
     @GET("conversations") suspend fun conversations(): List<ConversationDto>
     @GET("conversations/{id}") suspend fun conversation(@Path("id") id: String): ConversationDto

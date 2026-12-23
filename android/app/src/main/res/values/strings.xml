@@ -44,7 +44,7 @@
 
     <!-- Tabs -->
     <string name="tab_chats">Chats</string>
-    <string name="tab_contacts">Contacts</string>
+    <string name="tab_friends">Friends</string>
     <string name="tab_calls">Calls</string>
     <string name="tab_profile">Profile</string>
 
@@ -103,16 +103,35 @@
     <string name="sending">Sending</string>
     <string name="chat_empty">Say hello. This is the start of your conversation with %1$s.</string>
 
-    <!-- New chat / contacts -->
-    <string name="new_chat_title">Start a conversation</string>
+    <!-- Friends, new chat -->
+    <string name="new_chat_title">Find and message people</string>
     <string name="find_friend">Find by username or phone number</string>
     <string name="hint_find_friend">Part of a username, or a number</string>
     <string name="find">Find</string>
     <string name="error_search_short">Type at least 2 letters, digits or underscores</string>
     <string name="result_not_found">No Nook account matches that.</string>
     <string name="action_message">Message</string>
-    <string name="action_add_contact">Add contact</string>
-    <string name="in_contacts">In your contacts</string>
+    <string name="find_friend_explained">Send a friend request. Once it is accepted you can message and call each other.</string>
+    <string name="find_friends">Find friends</string>
+    <string name="friends_title">Friends</string>
+    <string name="friends_count">Friends (%1$d)</string>
+    <string name="friends_empty">No friends here yet. Find someone by username or phone number and send them a request.</string>
+    <string name="friend_requests">Friend requests (%1$d)</string>
+    <string name="friend_requests_sent">Requests you sent (%1$d)</string>
+    <string name="friend_add">Add friend</string>
+    <string name="friend_accept">Accept</string>
+    <string name="friend_decline">Decline</string>
+    <string name="friend_request_cancel">Cancel</string>
+    <string name="friend_request_sent">Request sent</string>
+    <string name="friend_request_received">Wants to be friends</string>
+    <string name="friend_already">You are friends</string>
+    <string name="friend_options">Options for %1$s</string>
+    <string name="friend_error">That did not work. Check your connection and try again.</string>
+    <string name="unfriend">Unfriend</string>
+    <string name="unfriend_title">Unfriend %1$s?</string>
+    <string name="unfriend_body">You disappear from each other\'s friends. Your chat stays. To be friends again, one of you has to send a new request.</string>
+    <string name="unfriend_keep">Stay friends</string>
+    <string name="group_needs_friends">Only friends can be in your group. Find some first.</string>
     <string name="new_group">New group</string>
     <string name="new_group_body">Name it, pick at least two people, and you are set.</string>
     <string name="group_name">Group name</string>
@@ -132,7 +151,7 @@
     <string name="leave_group_title">Leave %1$s?</string>
     <string name="leave_group_body">The chat disappears from your phone. To come back, someone in the group has to add you.</string>
     <string name="add_members">Add people</string>
-    <string name="add_members_none">Everyone in your contacts is already here.</string>
+    <string name="add_members_none">You have no more friends to add.</string>
     <plurals name="add_members_count">
         <item quantity="one">Add %d person</item>
         <item quantity="other">Add %d people</item>
@@ -141,7 +160,6 @@
         <item quantity="one">%d selected</item>
         <item quantity="other">%d selected</item>
     </plurals>
-    <string name="contacts_title">People you talk to</string>
 
     <!-- Calls -->
     <string name="calls_title">Recent calls</string>
@@ -197,6 +215,9 @@
     <string name="call_declined">Declined</string>
     <string name="channel_messages">Messages</string>
     <string name="channel_calls">Incoming calls</string>
+    <string name="channel_friends">Friend requests</string>
+    <string name="notification_friend_request">Sent you a friend request</string>
+    <string name="notification_friend_accepted">Accepted your friend request</string>
     <string name="channel_connection">Background connection</string>
     <string name="connection_title">Nook is connected</string>
     <string name="connection_body">Keeps messages and calls arriving while the app is closed</string>

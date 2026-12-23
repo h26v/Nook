@@ -39,7 +39,15 @@ interface ChatRepository {
     val synced: StateFlow<Boolean> get() = MutableStateFlow(true)
 
     val users: StateFlow<Map<String, User>>
-    val contactIds: StateFlow<Set<String>>
+
+    /** People who are friends with the current user. It goes both ways: one asked and the other accepted. */
+    val friendIds: StateFlow<Set<String>>
+
+    /** Friend requests waiting for an answer, sent and received, newest first. */
+    val friendRequests: StateFlow<List<FriendRequest>>
+
+    /** Requests and answers as they arrive (used for notifications while the app is in the background). */
+    val friendNews: Flow<FriendNews> get() = emptyFlow()
     val conversations: StateFlow<List<Conversation>>
     val calls: StateFlow<List<CallLog>>
 
@@ -97,14 +105,25 @@ interface ChatRepository {
      */
     suspend fun searchUsers(term: String): List<User>
 
-    /** Adds someone to the current user's own contacts. One-way, like a phone book: nothing to accept. */
-    fun addContact(userId: String)
+    /** Asks [userId] to be friends. If they had asked us already, this accepts. Throws when it fails. */
+    suspend fun requestFriend(userId: String)
 
-    /** Returns the id of the direct conversation with [userId], creating it if needed. */
+    /** Accepts the request [userId] sent us. Throws when it fails, also when they have taken it back. */
+    suspend fun acceptFriend(userId: String)
+
+    /** Declines the request [userId] sent us, or takes back the one we sent them. Throws when it fails. */
+    suspend fun removeFriendRequest(userId: String)
+
+    /** Ends the friendship for both sides; the chat stays. Throws when it fails. */
+    suspend fun removeFriend(userId: String)
+
+    /** Returns the id of the direct conversation with [userId], creating it if needed. Only friends can start one. */
     suspend fun openDirect(userId: String): String
+
+    /** The members have to be friends of the current user. */
     suspend fun createGroup(title: String, memberIds: List<String>): String
 
-    /** Adds people to an existing group; any member may. People already in it are skipped. Throws when it fails. */
+    /** Adds friends to an existing group; any member may. People already in it are skipped. Throws when it fails. */
     suspend fun addMembers(conversationId: String, memberIds: List<String>)
 
     /** Any member may rename a group or change its photo; null removes the photo. Both throw when it fails. */

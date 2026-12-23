@@ -22,7 +22,7 @@ data class InboxState(
     val query: String = "",
     val matchedConversations: List<Conversation> = emptyList(),
     val matchedPeople: List<User> = emptyList(),
-    val onlineContacts: List<User> = emptyList(),
+    val onlineFriends: List<User> = emptyList(),
     /** The chats have not loaded yet, so an empty list says nothing. */
     val loading: Boolean = false,
 ) {
@@ -38,7 +38,7 @@ object SearchText {
 
     fun matches(haystack: String, query: String): Boolean = fold(haystack).contains(fold(query.trim()))
 
-    /** Vietnamese alphabetical order (a, ă, â, b, ... đ after d), used to sort contacts. */
+    /** Vietnamese alphabetical order (a, ă, â, b, ... đ after d), used to sort people. */
     val vietnameseOrder: Comparator<String> = java.text.Collator.getInstance(java.util.Locale.forLanguageTag("vi")).let { c ->
         Comparator { a, b -> c.compare(a, b) }
     }
@@ -51,9 +51,9 @@ class InboxViewModel(private val repository: ChatRepository) : ViewModel() {
         repository.currentUser,
         repository.users,
         repository.conversations,
-        repository.contactIds,
+        repository.friendIds,
         query,
-    ) { me, users, conversations, contacts, q ->
+    ) { me, users, conversations, friends, q ->
         val meId = me?.id ?: "me"
         val sorted = conversations.sortedByDescending { it.activityAt }
         fun titleOf(c: Conversation) = if (c.isGroup) c.title else users[c.memberIds.firstOrNull { it != meId }]?.name.orEmpty()
@@ -62,7 +62,7 @@ class InboxViewModel(private val repository: ChatRepository) : ViewModel() {
             SearchText.matches(titleOf(c), q) || SearchText.matches(last, q)
         }
         val digits = q.filter(Char::isDigit)
-        val matchedPeople = if (q.isBlank()) emptyList() else contacts.mapNotNull { users[it] }.filter { u ->
+        val matchedPeople = if (q.isBlank()) emptyList() else friends.mapNotNull { users[it] }.filter { u ->
             SearchText.matches(u.name, q) || SearchText.matches(u.username, q.trim().removePrefix("@")) ||
                 (digits.length >= 3 && (u.phone.contains(digits) || PhoneNumbers.formatVn(u.phone).replace(" ", "").contains(digits)))
         }
@@ -74,7 +74,7 @@ class InboxViewModel(private val repository: ChatRepository) : ViewModel() {
             query = q,
             matchedConversations = matchedConversations,
             matchedPeople = matchedPeople,
-            onlineContacts = contacts.mapNotNull { users[it] }.filter { it.online },
+            onlineFriends = friends.mapNotNull { users[it] }.filter { it.online },
         )
     }.combine(repository.synced) { state, synced -> state.copy(loading = !synced) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), InboxState())

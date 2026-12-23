@@ -71,7 +71,7 @@ data class GroupMembersState(
     val members: List<User> = emptyList(),
     val meId: String = "me",
     val ownerId: String? = null,
-    /** Contacts who are not in the group yet. */
+    /** Friends who are not in the group yet. */
     val candidates: List<User> = emptyList(),
     val selected: Set<String> = emptySet(),
     /** A change is on its way to the server. */
@@ -94,13 +94,13 @@ class GroupMembersViewModel(
     val state: StateFlow<GroupMembersState> = combine(
         repository.conversations,
         repository.users,
-        repository.contactIds,
+        repository.friendIds,
         repository.currentUser,
         form,
-    ) { conversations, users, contacts, me, form ->
+    ) { conversations, users, friends, me, form ->
         val group = conversations.firstOrNull { it.id == conversationId } ?: return@combine GroupMembersState()
         val byName = compareBy(SearchText.vietnameseOrder) { u: User -> u.shortName }
-        val candidates = (contacts - group.memberIds.toSet()).mapNotNull { users[it] }.sortedWith(byName)
+        val candidates = (friends - group.memberIds.toSet()).mapNotNull { users[it] }.sortedWith(byName)
         GroupMembersState(
             title = group.title,
             photoUrl = group.avatarUrl,
@@ -338,18 +338,20 @@ private fun RenameDialog(title: String, onRename: (String) -> Unit, onClose: () 
 
 /** Asks before something that cannot be undone. */
 @Composable
-internal fun ConfirmDialog(title: String, body: String, action: String, onConfirm: () -> Unit, onClose: () -> Unit) {
+internal fun ConfirmDialog(
+    title: String,
+    body: String,
+    action: String,
+    onConfirm: () -> Unit,
+    onClose: () -> Unit,
+    dismiss: String = stringResource(R.string.cancel),
+) {
     AlertDialog(
         onDismissRequest = onClose,
         containerColor = Nook.Ink2,
         title = { Text(title, color = Nook.Bone) },
         text = { Text(body, color = Nook.Mist) },
         confirmButton = { TextButton(onClick = { onClose(); onConfirm() }) { Text(action, color = Nook.Danger) } },
-        dismissButton = { TextButton(onClick = onClose) { Text(stringResource(R.string.cancel), color = Nook.Bone) } },
+        dismissButton = { TextButton(onClick = onClose) { Text(dismiss, color = Nook.Bone) } },
     )
-}
-
-@Composable
-private fun SectionLabel(text: String) {
-    Text(text, style = MaterialTheme.typography.titleMedium, color = Nook.Mist, modifier = Modifier.padding(horizontal = 22.dp, vertical = 6.dp))
 }

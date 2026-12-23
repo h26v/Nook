@@ -45,8 +45,12 @@ class MainActivity : AppCompatActivity() {
         handle(intent)
     }
 
-    /** A tapped message notification carries the conversation to open. */
+    /** A tapped message notification carries the conversation to open; one about friends asks for that tab. */
     private fun handle(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_FRIENDS, false) == true) {
+            intent.removeExtra(EXTRA_FRIENDS)
+            (application as NookApplication).services.openFriendsRequests.value = true
+        }
         val id = intent?.getStringExtra(EXTRA_CONVERSATION_ID) ?: return
         intent.removeExtra(EXTRA_CONVERSATION_ID)
         (application as NookApplication).services.openChatRequests.value = id
@@ -54,5 +58,6 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         const val EXTRA_CONVERSATION_ID = "conversationId"
+        const val EXTRA_FRIENDS = "friends"
     }
 }

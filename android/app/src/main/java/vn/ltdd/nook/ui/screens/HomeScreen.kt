@@ -68,10 +68,11 @@ fun HomeScreen(app: AppViewModel, repository: ChatRepository) {
 
     vn.ltdd.nook.ui.LocalAppServices.current.updates?.let { UpdateDialog(it) }
 
+    val requests by repository.friendRequests.collectAsStateWithLifecycle()
     val unread = (inbox.pinned + inbox.recent).sumOf { it.unread }
     val tabs = listOf(
         PillTab(NookIcons.Chat, stringResource(R.string.tab_chats), badge = unread),
-        PillTab(NookIcons.Users, stringResource(R.string.tab_contacts)),
+        PillTab(NookIcons.Users, stringResource(R.string.tab_friends), badge = requests.count { it.incoming }),
         PillTab(NookIcons.Phone, stringResource(R.string.tab_calls)),
         PillTab(NookIcons.User, stringResource(R.string.tab_profile)),
     )
@@ -169,7 +170,6 @@ private fun TabPane(
     bottomPadding: Dp,
     modifier: Modifier,
 ) {
-    val contactIds by repository.contactIds.collectAsStateWithLifecycle()
     val users by repository.users.collectAsStateWithLifecycle()
     val calls by repository.calls.collectAsStateWithLifecycle()
     val callFilter by app.callFilter.collectAsStateWithLifecycle()
@@ -194,10 +194,10 @@ private fun TabPane(
                 bottomPadding = bottomPadding,
                 onTogglePin = inboxVm::togglePin,
             )
-            1 -> ContactsTab(
-                contacts = contactIds.mapNotNull { users[it] },
+            1 -> FriendsTab(
+                viewModel = viewModel { FriendsViewModel(repository) },
                 onOpenPerson = { app.openDirect(it.id) },
-                onAdd = { app.navigate(Screen.NewChat) },
+                onFind = { app.navigate(Screen.NewChat) },
                 bottomPadding = bottomPadding,
             )
             2 -> CallsTab(

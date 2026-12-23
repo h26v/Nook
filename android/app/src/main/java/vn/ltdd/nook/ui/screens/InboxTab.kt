@@ -260,7 +260,7 @@ private fun PinnedBento(
                     ?: NewGroupCard(onNewGroup, small)
             }
         }
-        OnlineNowCard(state.onlineContacts, Modifier.fillMaxWidth())
+        OnlineNowCard(state.onlineFriends, Modifier.fillMaxWidth())
     }
 }
 

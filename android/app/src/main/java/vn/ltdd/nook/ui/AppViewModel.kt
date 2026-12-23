@@ -122,6 +122,13 @@ class AppViewModel(private val repository: ChatRepository, private val calls: Ca
         _stack.value = listOf(Screen.Home)
     }
 
+    /** Shows the Friends tab, whatever is open. */
+    fun openFriends() {
+        _openChatId.value = null
+        _tab.value = FRIENDS_TAB
+        _stack.value = listOf(Screen.Home)
+    }
+
     /** Opens the direct chat with [userId], creating it on the server first if needed. */
     fun openDirect(userId: String) {
         viewModelScope.launch { runCatching { repository.openDirect(userId) }.onSuccess(::openChat) }
@@ -149,5 +156,10 @@ class AppViewModel(private val repository: ChatRepository, private val calls: Ca
             }
             else -> false
         }
+    }
+
+    private companion object {
+        /** Position of the tab in the bar of HomeScreen. */
+        const val FRIENDS_TAB = 1
     }
 }

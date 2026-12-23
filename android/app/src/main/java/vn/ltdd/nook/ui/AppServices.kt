@@ -15,6 +15,8 @@ class AppServices(
     val calls: CallManager? = null,
     /** A conversation to open, set when the user taps a message notification. */
     val openChatRequests: kotlinx.coroutines.flow.MutableStateFlow<String?> = kotlinx.coroutines.flow.MutableStateFlow(null),
+    /** Set when the user taps a notification about a friend request. */
+    val openFriendsRequests: kotlinx.coroutines.flow.MutableStateFlow<Boolean> = kotlinx.coroutines.flow.MutableStateFlow(false),
     /** Notification settings; null in previews and tests. */
     val notifications: vn.ltdd.nook.notify.NotificationPrefs? = null,
     /** Installs new versions; null where the app does not update itself (debug builds, previews, tests). */

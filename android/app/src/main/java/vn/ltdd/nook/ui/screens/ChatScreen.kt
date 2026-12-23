@@ -49,12 +49,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -364,33 +361,18 @@ fun ChatScreen(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class) // ModalBottomSheet
 @Composable
-private fun MessageMenu(actions: List<MessageAction>, onAction: (MessageAction) -> Unit, onClose: () -> Unit) {
-    ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true), containerColor = Nook.Ink2) {
-        Column(Modifier.padding(horizontal = 12.dp).padding(bottom = 16.dp)) {
-            actions.forEach { action ->
-                val (icon, label, color) = when (action) {
-                    MessageAction.Edit -> Triple(NookIcons.Edit, R.string.message_edit, Nook.Bone)
-                    MessageAction.Recall -> Triple(NookIcons.Undo, R.string.message_recall, Nook.Danger)
-                    MessageAction.Delete -> Triple(NookIcons.Trash, R.string.message_delete, Nook.Danger)
-                }
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(18.dp))
-                        .pressable { onClose(); onAction(action) }
-                        .padding(horizontal = 14.dp, vertical = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Icon(icon, null, tint = color, modifier = Modifier.size(22.dp))
-                    Spacer(Modifier.width(14.dp))
-                    Text(stringResource(label), style = MaterialTheme.typography.bodyLarge, color = color)
-                }
-            }
+private fun MessageMenu(actions: List<MessageAction>, onAction: (MessageAction) -> Unit, onClose: () -> Unit) = ActionSheet(
+    actions.map { action ->
+        val (icon, label) = when (action) {
+            MessageAction.Edit -> NookIcons.Edit to R.string.message_edit
+            MessageAction.Recall -> NookIcons.Undo to R.string.message_recall
+            MessageAction.Delete -> NookIcons.Trash to R.string.message_delete
         }
-    }
-}
+        SheetAction(icon, stringResource(label), danger = action != MessageAction.Edit) { onAction(action) }
+    },
+    onClose,
+)
 
 private fun sameDay(a: Long, b: Long): Boolean = Format.dayKey(a) == Format.dayKey(b)
 

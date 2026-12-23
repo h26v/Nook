@@ -30,6 +30,7 @@ import vn.ltdd.nook.ui.screens.CallScreen
 import vn.ltdd.nook.ui.screens.CallViewModel
 import vn.ltdd.nook.ui.screens.EditProfileScreen
 import vn.ltdd.nook.ui.screens.EditProfileViewModel
+import vn.ltdd.nook.ui.screens.FriendsViewModel
 import vn.ltdd.nook.ui.screens.GroupCallViewModel
 import vn.ltdd.nook.ui.screens.GroupMembersScreen
 import vn.ltdd.nook.ui.screens.GroupMembersViewModel
@@ -62,6 +63,14 @@ fun NookRoot(repository: ChatRepository) {
         app.openChat(id)
     }
 
+    // Opened from a notification about a friend request.
+    val friendsRequested by services.openFriendsRequests.collectAsStateWithLifecycle()
+    LaunchedEffect(friendsRequested, me) {
+        if (!friendsRequested || me == null) return@LaunchedEffect
+        services.openFriendsRequests.value = false
+        app.openFriends()
+    }
+
     Box(Modifier.fillMaxSize().background(Nook.Ink)) {
         AnimatedContent(
             targetState = top,
@@ -88,7 +97,7 @@ fun NookRoot(repository: ChatRepository) {
                 Screen.Home -> HomeScreen(app, repository)
                 Screen.NewChat -> {
                     val vm: PeopleViewModel = viewModel(key = "people") { PeopleViewModel(repository) }
-                    NewChatScreen(vm, onBack = { app.back() }, onOpenChat = app::openChat, onNewGroup = { app.navigate(Screen.NewGroup) })
+                    NewChatScreen(vm, viewModel { FriendsViewModel(repository) }, onBack = { app.back() }, onOpenChat = app::openChat, onNewGroup = { app.navigate(Screen.NewGroup) })
                 }
                 Screen.NewGroup -> {
                     val vm: PeopleViewModel = viewModel(key = "people") { PeopleViewModel(repository) }

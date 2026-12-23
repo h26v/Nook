@@ -81,6 +81,7 @@ object NookIcons {
     val CheckDouble = icon("CheckDouble", "M2 12.5l4.5 4.5L16 7.5", "M11.5 16.5l0.5 0.5 9.5-9.5")
     val Trash = icon("Trash", "M4 7h16", "M9 7V4h6v3", "M6 7l1 13h10l1-13", "M10 11v5", "M14 11v5")
     val Undo = icon("Undo", "M9 14L4 9l5-5", "M4 9h10a6 6 0 0 1 0 12h-3")
+    val More = icon("More", "M12.7 5.5a.7.7 0 1 1-1.4 0a.7.7 0 1 1 1.4 0z", "M12.7 12a.7.7 0 1 1-1.4 0a.7.7 0 1 1 1.4 0z", "M12.7 18.5a.7.7 0 1 1-1.4 0a.7.7 0 1 1 1.4 0z")
     val Close = icon("Close", "M6 6l12 12", "M18 6L6 18")
     val Globe = icon(
         "Globe",

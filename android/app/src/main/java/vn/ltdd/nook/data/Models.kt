@@ -26,6 +26,32 @@ data class User(
     val shortName: String get() = name.trim().split(Regex("\\s+")).last()
 }
 
+/** What someone is to the current user. */
+enum class Relation {
+    None,
+
+    /** We asked them, and they have not answered yet. */
+    Outgoing,
+
+    /** They asked us. */
+    Incoming,
+    Friend,
+}
+
+/** A friend request nobody has answered yet: sent by [userId] when [incoming], otherwise sent to them. */
+data class FriendRequest(val userId: String, val incoming: Boolean, val sentAt: Long)
+
+/** Something about friends worth a notification. */
+sealed interface FriendNews {
+    val user: User
+
+    /** [user] sent us a request. */
+    data class Requested(override val user: User) : FriendNews
+
+    /** [user] accepted the request we sent. */
+    data class Accepted(override val user: User) : FriendNews
+}
+
 /**
  * Message content. Attachments carry a [url] once they are uploaded (or a local content:// uri in the fake
  * back end); without one the UI draws a generated placeholder, which is how the seeded demo data looks.

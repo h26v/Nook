@@ -35,6 +35,8 @@ import vn.ltdd.nook.data.CallLog
 import vn.ltdd.nook.data.CallSignal
 import vn.ltdd.nook.data.ChatRepository
 import vn.ltdd.nook.data.Conversation
+import vn.ltdd.nook.data.FriendNews
+import vn.ltdd.nook.data.FriendRequest
 import vn.ltdd.nook.data.IceServer
 import vn.ltdd.nook.data.Message
 import vn.ltdd.nook.data.MessageBody
@@ -98,8 +100,14 @@ class RemoteChatRepository(
     private val _users = MutableStateFlow<Map<String, User>>(emptyMap())
     override val users: StateFlow<Map<String, User>> = _users.asStateFlow()
 
-    private val _contactIds = MutableStateFlow<Set<String>>(emptySet())
-    override val contactIds: StateFlow<Set<String>> = _contactIds.asStateFlow()
+    private val _friendIds = MutableStateFlow<Set<String>>(emptySet())
+    override val friendIds: StateFlow<Set<String>> = _friendIds.asStateFlow()
+
+    private val _friendRequests = MutableStateFlow<List<FriendRequest>>(emptyList())
+    override val friendRequests: StateFlow<List<FriendRequest>> = _friendRequests.asStateFlow()
+
+    private val _friendNews = MutableSharedFlow<FriendNews>(extraBufferCapacity = 64)
+    override val friendNews: Flow<FriendNews> = _friendNews.asSharedFlow()
 
     private val _conversations = MutableStateFlow<List<Conversation>>(emptyList())
     override val conversations: StateFlow<List<Conversation>> = _conversations.asStateFlow()
@@ -246,7 +254,8 @@ class RemoteChatRepository(
         _currentUser.value = null
         _synced.value = false
         _users.value = emptyMap()
-        _contactIds.value = emptySet()
+        _friendIds.value = emptySet()
+        _friendRequests.value = emptyList()
         _conversations.value = emptyList()
         _calls.value = emptyList()
         _messages.value = emptyMap()
@@ -258,17 +267,22 @@ class RemoteChatRepository(
     /**
      * Loads everything the home screen shows. Each part fails independently.
      * @param announceNew after a reconnect: publish the newest message of each chat that changed while we were
-     *   offline, so a notification still appears for messages missed while the socket was down.
+     *   offline, and what changed about friends, so a notification still appears for what was missed.
      */
     private suspend fun refreshAll(announceNew: Boolean = false) = withContext(scope.coroutineContext) {
         val known = async { runCatching { api.knownUsers() }.getOrNull() }
-        val contacts = async { runCatching { api.contacts() }.getOrNull() }
+        // Together, so someone who just accepted is never missing from both.
+        val friends = async { runCatching { api.contacts() to api.friendRequests() }.getOrNull() }
         val convs = async { runCatching { api.conversations() }.getOrNull() }
         val calls = async { runCatching { api.calls() }.getOrNull() }
         known.await()?.let { list -> putUsers(list) }
-        contacts.await()?.let { list ->
-            putUsers(list)
-            _contactIds.value = list.map { it.id }.toSet()
+        friends.await()?.let { (contacts, requests) ->
+            putUsers(contacts + requests.map { it.user })
+            val ids = contacts.map { it.id }.toSet()
+            val news = if (announceNew) friendNews(ids, requests) else emptyList()
+            _friendIds.value = ids
+            _friendRequests.value = requests.map { FriendRequest(it.user.id, it.relation == "incoming", it.at) }
+            news.forEach(_friendNews::tryEmit)
         }
         convs.await()?.let { list ->
             val fresh = list.map { it.toModel(baseUrl) }
@@ -285,6 +299,13 @@ class RemoteChatRepository(
             _synced.value = true
         }
         calls.await()?.let { list -> _calls.value = list.map { it.toModel() } }
+    }
+
+    private fun friendNews(friends: Set<String>, requests: List<FriendDto>): List<FriendNews> {
+        val before = _friendRequests.value.associate { it.userId to it.incoming }
+        val accepted = before.filter { (id, incoming) -> !incoming && id in friends }.keys
+        val asked = requests.filter { it.relation == "incoming" && before[it.user.id] != true }.map { it.user.id }
+        return accepted.mapNotNull { _users.value[it] }.map(FriendNews::Accepted) + asked.mapNotNull { _users.value[it] }.map(FriendNews::Requested)
     }
 
     /** After a reconnect: reload lists and the history of conversations already open, then resend what failed. */
@@ -524,22 +545,55 @@ class RemoteChatRepository(
         throw IOException("search failed: ${e.code()}", e)
     }
 
-    override fun addContact(userId: String) {
-        if (userId in _contactIds.value) return
-        _contactIds.update { it + userId }
-        scope.launch {
-            val saved = runCatching { api.addContact(AddContactRequest(userId, knownPhone(userId))).isSuccessful }.getOrDefault(false)
-            if (!saved) _contactIds.update { it - userId }
+    override suspend fun requestFriend(userId: String) = onFriend(api.requestFriend(AskFriendRequest(userId, knownPhone(userId))))
+
+    override suspend fun acceptFriend(userId: String) {
+        try {
+            onFriend(api.acceptFriend(userId))
+        } catch (e: HttpException) {
+            // They took the request back in the meantime.
+            if (e.code() == 404) setRelation(userId, "none")
+            throw e
         }
     }
 
-    /** Telling the server that we already know someone's number keeps it visible to us in contacts. */
+    override suspend fun removeFriendRequest(userId: String) {
+        api.removeFriendRequest(userId).orThrow()
+        _friendRequests.update { list -> list.filter { it.userId != userId } }
+    }
+
+    override suspend fun removeFriend(userId: String) {
+        api.removeFriend(userId).orThrow()
+        _friendIds.update { it - userId }
+    }
+
+    /** Someone asked us, accepted, changed their mind, or we did one of those on another phone. */
+    private fun onFriend(dto: FriendDto, announce: Boolean = false) {
+        val id = dto.user.id
+        putUsers(listOf(dto.user))
+        val before = _friendRequests.value.firstOrNull { it.userId == id }
+        setRelation(id, dto.relation, dto.at)
+        val user = _users.value[id]
+        if (!announce || user == null) return
+        if (dto.relation == "incoming" && before?.incoming != true) _friendNews.tryEmit(FriendNews.Requested(user))
+        if (dto.relation == "friend" && before?.incoming == false) _friendNews.tryEmit(FriendNews.Accepted(user))
+    }
+
+    private fun setRelation(userId: String, relation: String, at: Long = 0) {
+        _friendIds.update { if (relation == "friend") it + userId else it - userId }
+        _friendRequests.update { list ->
+            val others = list.filter { it.userId != userId }
+            if (relation != "incoming" && relation != "outgoing") others
+            else (others + FriendRequest(userId, relation == "incoming", at)).sortedByDescending { it.sentAt }
+        }
+    }
+
+    /** Telling the server that we already know someone's number keeps it visible to us. */
     private fun knownPhone(userId: String): String? = _users.value[userId]?.phone?.ifEmpty { null }
 
     override suspend fun openDirect(userId: String): String {
         val conv = api.openDirect(DirectRequest(userId, knownPhone(userId))).toModel(baseUrl)
         putConversation(conv)
-        _contactIds.update { it + userId }
         return conv.id
     }
 
@@ -687,6 +741,7 @@ class RemoteChatRepository(
             "message.new" -> onNewMessage(decode(MessageDto.serializer()))
             "conversation.updated" -> onConversationUpdated(decode(ConversationDto.serializer()))
             "conversation.removed" -> removeConversation(decode(ConversationRemovedEvent.serializer()).conversationId)
+            "friend.updated" -> onFriend(decode(FriendDto.serializer()), announce = true)
             "message.updated" -> onMessageChanged(decode(MessageDto.serializer()))
             "message.hidden" -> decode(MessageHiddenEvent.serializer()).let { onMessageHidden(it.conversationId, it.messageId) }
             "message.status" -> {
