@@ -98,5 +98,8 @@ class UploadAndConfigTest {
         val me = res.body<AuthResponse>()
         val convs: List<ConversationDto> = client.get("/conversations") { bearerAuth(me.accessToken) }.body()
         assertEquals(4, convs.size)
+        val requests: List<FriendDto> = client.get("/friend-requests") { bearerAuth(me.accessToken) }.body()
+        assertEquals(listOf("incoming"), requests.map { it.relation })
+        assertEquals(5, client.get("/contacts") { bearerAuth(me.accessToken) }.body<List<UserDto>>().size)
     }
 }

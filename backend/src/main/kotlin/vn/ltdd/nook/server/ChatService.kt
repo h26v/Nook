@@ -16,6 +16,7 @@ import org.jetbrains.exposed.v1.core.less
 import org.jetbrains.exposed.v1.core.like
 import org.jetbrains.exposed.v1.core.neq
 import org.jetbrains.exposed.v1.core.notInSubQuery
+import org.jetbrains.exposed.v1.core.or
 import org.jetbrains.exposed.v1.exceptions.ExposedSQLException
 import org.jetbrains.exposed.v1.jdbc.JdbcTransaction
 import org.jetbrains.exposed.v1.jdbc.deleteWhere
@@ -28,7 +29,7 @@ import org.jetbrains.exposed.v1.jdbc.upsert
 import java.util.UUID
 
 /**
- * All database work for users, contacts, conversations, messages and calls.
+ * All database work for users, friends, conversations, messages and calls.
  * Routes and the WebSocket hub call this; it never touches HTTP types.
  *
  * @param isOnline presence lookup supplied by the WebSocket hub.
@@ -133,11 +134,63 @@ class ChatService(
         if (ids.isEmpty()) emptyList() else Users.selectAll().where { Users.id inList ids }.orderBy(Users.name).map { it.toUser(knownPhones(owner)) }
     }
 
-    /** @param phone the number [owner] found this person by, if any; it stays visible to them. */
-    suspend fun addContact(owner: UUID, contact: UUID, phone: String? = null) = db.query {
-        if (owner == contact) throw ApiException(400, "cannot_add_self")
-        val person = userById(contact) ?: throw ApiException(404, "not_found")
-        addContactEdge(owner, contact, knowsPhone = phone != null && phone == person.phone)
+    /** Requests waiting for an answer, sent by [me] or to them, newest first. */
+    suspend fun friendRequests(me: UUID): List<FriendDto> = db.query {
+        FriendRequests.selectAll().where { (FriendRequests.fromId eq me) or (FriendRequests.toId eq me) }
+            .orderBy(FriendRequests.createdAt, SortOrder.DESC)
+            .map { if (it[FriendRequests.fromId] == me) it[FriendRequests.toId] else it[FriendRequests.fromId] }
+            .map { friendInternal(me, it) }
+    }
+
+    /** What [other] is to [me] right now. */
+    suspend fun friend(me: UUID, other: UUID): FriendDto = db.query { friendInternal(me, other) }
+
+    /**
+     * Asks [other] to be friends. When they had already asked [me], this is a yes. Asking again changes nothing.
+     * @param phone the number [me] found this person by, if any; it stays visible to them.
+     */
+    suspend fun requestFriend(me: UUID, other: UUID, phone: String? = null): FriendDto = db.query {
+        if (me == other) throw ApiException(400, "cannot_add_self")
+        val person = userById(other) ?: throw ApiException(404, "not_found")
+        lockPair(me, other)
+        val knowsPhone = phone != null && phone == person.phone
+        when {
+            areFriends(me, other) -> if (knowsPhone) rememberPhone(me, other)
+            requestExists(other, me) -> {
+                befriend(me, other)
+                if (knowsPhone) rememberPhone(me, other)
+            }
+            else -> {
+                FriendRequests.insertIgnore {
+                    it[fromId] = me
+                    it[toId] = other
+                    it[FriendRequests.knowsPhone] = knowsPhone
+                    it[createdAt] = now()
+                }
+                if (knowsPhone) FriendRequests.update({ (FriendRequests.fromId eq me) and (FriendRequests.toId eq other) }) { it[FriendRequests.knowsPhone] = true }
+            }
+        }
+        friendInternal(me, other)
+    }
+
+    /** Says yes to the request [other] sent. Fails when they took it back, so nobody is asked by accident. */
+    suspend fun acceptFriend(me: UUID, other: UUID): FriendDto = db.query {
+        lockPair(me, other)
+        if (!areFriends(me, other)) {
+            if (!requestExists(other, me)) throw ApiException(404, "request_not_found")
+            befriend(me, other)
+        }
+        friendInternal(me, other)
+    }
+
+    /** Declines the request [other] sent, or takes back the one [me] sent. @return false when there was none. */
+    suspend fun removeFriendRequest(me: UUID, other: UUID): Boolean = db.query { deleteRequests(me, other) > 0 }
+
+    /** Ends a friendship for both. Their chat stays. @return false when they were not friends. */
+    suspend fun removeFriend(me: UUID, other: UUID): Boolean = db.query {
+        Contacts.deleteWhere {
+            ((Contacts.ownerId eq me) and (Contacts.contactId eq other)) or ((Contacts.ownerId eq other) and (Contacts.contactId eq me))
+        } > 0
     }
 
     /** Users that [userId] shares or shared a conversation with, so the app can show names and avatars of group members. */
@@ -165,12 +218,13 @@ class ChatService(
         conversationFor(id, userId)
     }
 
-    /** Idempotent: returns the existing direct chat between the two users, or creates it. */
+    /** Idempotent: returns the existing direct chat between the two users, or creates it. Only friends can start one. */
     suspend fun openDirect(me: UUID, other: UUID, phone: String? = null): ConversationDto = db.query {
         if (me == other) throw ApiException(400, "cannot_chat_with_self")
         val person = userById(other) ?: throw ApiException(404, "not_found")
         val key = listOf(me.toString(), other.toString()).sorted().joinToString(":")
         val existing = Conversations.select(Conversations.id).where { Conversations.directKey eq key }.singleOrNull()?.get(Conversations.id)
+        if (existing == null) requireFriends(me, listOf(other))
         val id = existing ?: UUID.randomUUID().also { id ->
             Conversations.insert {
                 it[Conversations.id] = id
@@ -182,8 +236,7 @@ class ChatService(
             }
             addMembers(id, listOf(me, other))
         }
-        // Starting a chat with someone also saves them as a contact.
-        addContactEdge(me, other, knowsPhone = phone != null && phone == person.phone)
+        if (phone != null && phone == person.phone) rememberPhone(me, other)
         conversationFor(id, me)
     }
 
@@ -193,6 +246,7 @@ class ChatService(
         if (others.size < 2) throw ApiException(400, "too_few_members")
         val found = Users.select(Users.id).where { Users.id inList others }.count()
         if (found != others.size.toLong()) throw ApiException(404, "member_not_found")
+        requireFriends(me, others)
         val id = UUID.randomUUID()
         Conversations.insert {
             it[Conversations.id] = id
@@ -208,7 +262,7 @@ class ChatService(
     }
 
     /**
-     * Any member may add people. They see the whole history, but only messages from now on count as unread.
+     * Any member may add their own friends. They see the whole history, but only messages from now on count as unread.
      * @return whether anyone new was added; people who are already in the group are skipped.
      */
     suspend fun addMembers(conversationId: UUID, me: UUID, memberIds: List<UUID>): Boolean = db.query {
@@ -217,6 +271,7 @@ class ChatService(
         if (added.isEmpty()) return@query false
         val found = Users.select(Users.id).where { Users.id inList added }.count()
         if (found != added.size.toLong()) throw ApiException(404, "member_not_found")
+        requireFriends(me, added)
         addMembers(conversationId, added)
         true
     }
@@ -570,19 +625,60 @@ class ChatService(
     private fun JdbcTransaction.isGroupInternal(conversationId: UUID): Boolean =
         Conversations.select(Conversations.isGroup).where { Conversations.id eq conversationId }.singleOrNull()?.get(Conversations.isGroup) == true
 
-    /** People whose phone number [userId] may see: their own, and contacts they found by number. */
+    /** People whose phone number [userId] may see: their own, and friends (also ones still to answer) they found by number. */
     private fun JdbcTransaction.knownPhones(userId: UUID): Set<UUID> =
         Contacts.select(Contacts.contactId).where { (Contacts.ownerId eq userId) and (Contacts.knowsPhone eq true) }
-            .map { it[Contacts.contactId] }.toSet() + userId
+            .map { it[Contacts.contactId] }.toSet() +
+            FriendRequests.select(FriendRequests.toId).where { (FriendRequests.fromId eq userId) and (FriendRequests.knowsPhone eq true) }
+                .map { it[FriendRequests.toId] } + userId
 
-    private fun JdbcTransaction.addContactEdge(owner: UUID, contact: UUID, knowsPhone: Boolean) {
-        if (knowsPhone) Contacts.update({ (Contacts.ownerId eq owner) and (Contacts.contactId eq contact) }) { it[Contacts.knowsPhone] = true }
-        Contacts.insertIgnore {
-            it[ownerId] = owner
-            it[contactId] = contact
-            it[Contacts.knowsPhone] = knowsPhone
-            it[createdAt] = now()
+    private fun JdbcTransaction.friendInternal(me: UUID, other: UUID): FriendDto {
+        val user = Users.selectAll().where { Users.id eq other }.singleOrNull()?.toUser(knownPhones(me)) ?: throw ApiException(404, "not_found")
+        val since = Contacts.select(Contacts.createdAt).where { (Contacts.ownerId eq me) and (Contacts.contactId eq other) }.singleOrNull()
+        if (since != null) return FriendDto(user, "friend", since[Contacts.createdAt])
+        val request = FriendRequests.selectAll()
+            .where { ((FriendRequests.fromId eq me) and (FriendRequests.toId eq other)) or ((FriendRequests.fromId eq other) and (FriendRequests.toId eq me)) }
+            .firstOrNull() ?: return FriendDto(user, "none")
+        return FriendDto(user, if (request[FriendRequests.fromId] == me) "outgoing" else "incoming", request[FriendRequests.createdAt])
+    }
+
+    /** Makes changes between two people wait for each other, so asking each other at the same moment ends in one friendship. */
+    private fun JdbcTransaction.lockPair(a: UUID, b: UUID) {
+        Users.select(Users.id).where { Users.id inList listOf(a, b) }.orderBy(Users.id).forUpdate().toList()
+    }
+
+    private fun JdbcTransaction.areFriends(a: UUID, b: UUID): Boolean =
+        Contacts.selectAll().where { (Contacts.ownerId eq a) and (Contacts.contactId eq b) }.any()
+
+    private fun JdbcTransaction.requestExists(from: UUID, to: UUID): Boolean =
+        FriendRequests.selectAll().where { (FriendRequests.fromId eq from) and (FriendRequests.toId eq to) }.any()
+
+    private fun JdbcTransaction.deleteRequests(a: UUID, b: UUID): Int = FriendRequests.deleteWhere {
+        ((FriendRequests.fromId eq a) and (FriendRequests.toId eq b)) or ((FriendRequests.fromId eq b) and (FriendRequests.toId eq a))
+    }
+
+    private fun JdbcTransaction.befriend(a: UUID, b: UUID) {
+        for ((owner, contact) in listOf(a to b, b to a)) {
+            val typedNumber = FriendRequests.selectAll()
+                .where { (FriendRequests.fromId eq owner) and (FriendRequests.toId eq contact) and (FriendRequests.knowsPhone eq true) }.any()
+            Contacts.insertIgnore {
+                it[ownerId] = owner
+                it[contactId] = contact
+                it[knowsPhone] = typedNumber
+                it[createdAt] = now()
+            }
         }
+        deleteRequests(a, b)
+    }
+
+    private fun JdbcTransaction.rememberPhone(owner: UUID, contact: UUID) {
+        Contacts.update({ (Contacts.ownerId eq owner) and (Contacts.contactId eq contact) }) { it[knowsPhone] = true }
+    }
+
+    /** Nobody is pulled into a chat or a group by someone they did not accept. */
+    private fun JdbcTransaction.requireFriends(me: UUID, others: List<UUID>) {
+        val friends = Contacts.select(Contacts.contactId).where { (Contacts.ownerId eq me) and (Contacts.contactId inList others) }.count()
+        if (friends != others.size.toLong()) throw ApiException(403, "not_friends")
     }
 
     private fun JdbcTransaction.addMembers(conversationId: UUID, ids: List<UUID>) {

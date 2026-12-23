@@ -87,6 +87,16 @@ data class CallLogDto(
     val answered: Boolean,
 )
 
+/** How someone stands to the reader. */
+@Serializable
+data class FriendDto(
+    val user: UserDto,
+    /** "friend", "incoming" (they asked the reader), "outgoing" (the reader asked them) or "none". */
+    val relation: String,
+    /** When the request was sent or the friendship began; 0 for "none". */
+    val at: Long = 0,
+)
+
 // ---- Requests and responses ----
 
 @Serializable data class SignUpRequest(val name: String, val phone: String, val password: String, val username: String? = null)
@@ -96,7 +106,8 @@ data class CallLogDto(
 @Serializable data class TokenPair(val accessToken: String, val refreshToken: String)
 @Serializable data class UpdateProfileRequest(val name: String? = null, val bio: String? = null, val username: String? = null)
 @Serializable data class ChangePasswordRequest(val currentPassword: String, val newPassword: String)
-@Serializable data class AddContactRequest(val userId: String, val phone: String? = null)
+/** [phone] is the number this person was found by, if any; it then stays visible to the sender. */
+@Serializable data class FriendRequest(val userId: String, val phone: String? = null)
 @Serializable data class DirectRequest(val userId: String, val phone: String? = null)
 @Serializable data class GroupRequest(val title: String, val memberIds: List<String>)
 @Serializable data class AddMembersRequest(val memberIds: List<String>)

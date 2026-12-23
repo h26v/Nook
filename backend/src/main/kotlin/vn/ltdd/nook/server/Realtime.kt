@@ -72,6 +72,13 @@ class Realtime(private val service: ChatService, val hub: Hub, private val group
         conversationUpdated(conversationId)
     }
 
+    /** A friend request was sent, answered or taken back, or a friendship ended. Each side gets its own view. */
+    suspend fun friendChanged(a: UUID, b: UUID) {
+        for ((viewer, other) in listOf(a to b, b to a)) {
+            hub.send(listOf(viewer), "friend.updated", FriendDto.serializer(), service.friend(viewer, other))
+        }
+    }
+
     /** A message was edited or recalled. */
     suspend fun messageChanged(message: MessageDto) =
         hub.send(service.memberIds(UUID.fromString(message.conversationId)), "message.updated", MessageDto.serializer(), message)

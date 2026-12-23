@@ -1,6 +1,6 @@
 # Nook back end
 
-Ktor (Kotlin) server for the Nook chat app: phone number accounts with usernames, contacts, direct and group chat,
+Ktor (Kotlin) server for the Nook chat app: phone number accounts with usernames, friends, direct and group chat,
 read receipts, file uploads, call history and a WebSocket for realtime events and the signaling of 1-1 and group calls.
 It implements the API contract in [docs/HANDOFF.md](../docs/HANDOFF.md).
 
@@ -23,7 +23,7 @@ docker compose up -d      # PostgreSQL on 5432, MinIO on 9000 (console on 9001)
 ```
 
 - Demo account: `0901 234 567` / `123456`. Every seeded account uses `123456`.
-  To demo adding a friend, look up `0888 999 000` or the username `hongoctram`.
+  To demo sending a friend request, look up `0888 999 000` or the username `hongoctram`. Phan Nhật Nam has already sent one to the demo account.
 - From the Android emulator the server is `http://10.0.2.2:8080`. On LDPlayer or a real phone, use the computer's LAN IP,
   or run `adb reverse tcp:8080 tcp:8080` and use `http://localhost:8080`.
 - If port 5432 is taken or reserved (Windows with Hyper-V reserves some ranges), pick another one:
@@ -55,7 +55,7 @@ All settings are environment variables.
 ```
 
 Docker must be running: the tests start a PostgreSQL container once and empty the tables before each test.
-They cover auth, profile, usernames and their migration, lookup and search, contacts, direct and group conversations, adding and
+They cover auth, profile, usernames and their migration, lookup and search, friend requests, direct and group conversations, adding and
 removing members, group name and photo, editing, recalling and hiding messages, paging, read receipts, uploads, WebSocket push, typing, presence, and 1-1 and group call signaling with the call history.
 
 ## Testing calls without a second phone
@@ -78,6 +78,9 @@ python -m venv .venv && .venv/Scripts/pip install -r tools/requirements.txt   # 
 
 - **Phone numbers** are normalized to E.164 with the same rules as `android/.../data/PhoneNumbers.kt`.
 - **Usernames** are unique and lowercase. `V3__usernames.sql` gives accounts from before usernames one made from their name.
+- **Friends**: a friendship is two rows in `contacts`, one per direction, made when a request in `friend_requests` is accepted.
+  `V8__friend_requests.sql` turned the old one-way contacts into friends (both had added each other, or both had written in their chat)
+  or into requests. `POST /contacts`, which older apps use to add someone, now sends a request.
 - **Phone privacy**: a username is meant to be shared, a phone number is not. `contacts.knows_phone` records who found whom by
   number; everyone else gets an empty `phone`. Contacts from before `V5__contact_knows_phone.sql` could only be made by number, so they keep it.
 - **Username search** matches any part of a username, so a signed-in user can find accounts they do not know. It never reveals a phone
@@ -102,7 +105,7 @@ python -m venv .venv && .venv/Scripts/pip install -r tools/requirements.txt   # 
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/health` | Health check for hosting |
-| GET | `/users/known` | Everyone the user shares a conversation with or has as a contact (names for group members) |
+| GET | `/users/known` | Everyone the user shares a conversation with or is friends with (names for group members) |
 | GET | `/conversations/{id}` | One conversation (used when a message arrives for a conversation the app has not loaded) |
 | POST | `/conversations/{id}/pin` | `{pinned}`: per-member pin |
 | GET | `/app/latest` | The newest Android app: `{versionCode, versionName, path, sha256, sizeBytes}`, or 204. No sign-in needed |

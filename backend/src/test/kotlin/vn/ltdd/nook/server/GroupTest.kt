@@ -28,6 +28,8 @@ class GroupTest {
         val a = signUp("A", "0901234567")
         val b = signUp("B", "0912345678")
         val c = signUp("C", "0987654321")
+        befriend(a, b, c)
+        befriend(b, c)
         return Team(a, b, c, post("/conversations/group") { auth(a); json(GroupRequest("Team", listOf(b.user.id, c.user.id))) }.body())
     }
 
@@ -55,6 +57,7 @@ class GroupTest {
     fun `any member can add people to a group`() = apiTest { client ->
         val team = client.team()
         val d = client.signUp("D", "0977001122")
+        client.befriend(team.b, d)
         client.post("/conversations/${team.group.id}/messages") { auth(team.a); json(SendMessageRequest("m1", MessageBodyDto.Text("before"))) }
         delay(5)
 
@@ -82,7 +85,8 @@ class GroupTest {
         suspend fun add(conv: String, by: Session, who: String) = client.post("/conversations/$conv/members") { auth(by); json(AddMembersRequest(listOf(who))) }
         assertEquals(HttpStatusCode.NotFound, add(team.group.id, d, d.user.id).status)
         assertEquals("member_not_found", add(team.group.id, team.a, UUID.randomUUID().toString()).body<ErrorResponse>().error)
-        val direct: ConversationDto = client.post("/conversations/direct") { auth(team.a); json(DirectRequest(team.b.user.id)) }.body()
+        assertEquals("not_friends", add(team.group.id, team.a, d.user.id).body<ErrorResponse>().error)
+        val direct: ConversationDto = client.directChat(team.a, team.b)
         assertEquals("not_a_group", add(direct.id, team.a, d.user.id).body<ErrorResponse>().error)
     }
 
@@ -105,7 +109,7 @@ class GroupTest {
         assertEquals("invalid_title", update(team.a, UpdateGroupRequest(title = " ")).body<ErrorResponse>().error)
         assertEquals("invalid_title", update(team.a, UpdateGroupRequest(title = "x".repeat(49))).body<ErrorResponse>().error)
         assertEquals(HttpStatusCode.NotFound, update(client.signUp("D", "0977001122"), UpdateGroupRequest(title = "Mine")).status)
-        val direct: ConversationDto = client.post("/conversations/direct") { auth(team.a); json(DirectRequest(team.b.user.id)) }.body()
+        val direct: ConversationDto = client.directChat(team.a, team.b)
         assertEquals("not_a_group", client.patch("/conversations/${direct.id}") { auth(team.a); json(UpdateGroupRequest(title = "x")) }.body<ErrorResponse>().error)
         assertNull(direct.ownerId)
     }
@@ -138,6 +142,7 @@ class GroupTest {
     fun `when the owner leaves, the member who has been there longest takes over`() = apiTest { client ->
         val team = client.team()
         val d = client.signUp("D", "0977001122")
+        client.befriend(team.a, d)
         suspend fun leave(who: Session) = client.delete("/conversations/${team.group.id}/members/${who.user.id}") { auth(who) }.status
         suspend fun group(by: Session) = client.get("/conversations/${team.group.id}") { auth(by) }.body<ConversationDto>()
         delay(5)
@@ -152,7 +157,7 @@ class GroupTest {
         assertEquals(d.user.id, group(d).ownerId)
         // The last one out.
         assertEquals(HttpStatusCode.NoContent, leave(d))
-        val direct: ConversationDto = client.post("/conversations/direct") { auth(team.a); json(DirectRequest(team.b.user.id)) }.body()
+        val direct: ConversationDto = client.directChat(team.a, team.b)
         assertEquals("not_a_group", client.delete("/conversations/${direct.id}/members/${team.a.user.id}") { auth(team.a) }.body<ErrorResponse>().error)
     }
 
@@ -265,6 +270,7 @@ class GroupTest {
         // Someone added later does not see calls from before they joined.
         delay(5)
         val d = client.signUp("D", "0977001122")
+        client.befriend(team.a, d)
         client.post("/conversations/${team.group.id}/members") { auth(team.a); json(AddMembersRequest(listOf(d.user.id))) }
         assertEquals(emptyList(), client.calls(d))
     }
@@ -286,7 +292,7 @@ class GroupTest {
     fun `outsiders and direct chats cannot use group calls`() = apiTest { client ->
         val team = client.team()
         val d = client.signUp("D", "0977001122")
-        val direct: ConversationDto = client.post("/conversations/direct") { auth(d); json(DirectRequest(team.a.user.id)) }.body()
+        val direct: ConversationDto = client.directChat(d, team.a)
         client.webSocket("/ws?token=${d.token}") {
             join("k1", team.group)
             join("k2", direct)

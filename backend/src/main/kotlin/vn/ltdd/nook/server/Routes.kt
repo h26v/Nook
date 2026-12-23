@@ -85,10 +85,36 @@ fun Route.apiRoutes(config: AppConfig, service: ChatService, tokens: Tokens, rea
         get("/users/known") { call.respond(service.knownUsers(call.userId())) }
 
         get("/contacts") { call.respond(service.contacts(call.userId())) }
+        // Older apps "add a contact" here; it now asks them to be friends.
         post("/contacts") {
-            val req = call.receive<AddContactRequest>()
-            service.addContact(call.userId(), req.userId.toUuid(), req.phone)
+            val req = call.receive<FriendRequest>()
+            service.requestFriend(call.userId(), req.userId.toUuid(), req.phone)
+            realtime.friendChanged(call.userId(), req.userId.toUuid())
             call.respond(HttpStatusCode.NoContent)
+        }
+        delete("/contacts/{userId}") {
+            if (service.removeFriend(call.userId(), call.otherUserId())) realtime.friendChanged(call.userId(), call.otherUserId())
+            call.respond(HttpStatusCode.NoContent)
+        }
+
+        route("/friend-requests") {
+            get { call.respond(service.friendRequests(call.userId())) }
+            post {
+                val req = call.receive<FriendRequest>()
+                val friend = service.requestFriend(call.userId(), req.userId.toUuid(), req.phone)
+                realtime.friendChanged(call.userId(), req.userId.toUuid())
+                call.respond(friend)
+            }
+            post("/{userId}/accept") {
+                val friend = service.acceptFriend(call.userId(), call.otherUserId())
+                realtime.friendChanged(call.userId(), call.otherUserId())
+                call.respond(friend)
+            }
+            // Declines a request from this person, or takes back the one sent to them.
+            delete("/{userId}") {
+                if (service.removeFriendRequest(call.userId(), call.otherUserId())) realtime.friendChanged(call.userId(), call.otherUserId())
+                call.respond(HttpStatusCode.NoContent)
+            }
         }
 
         route("/conversations") {
@@ -111,7 +137,7 @@ fun Route.apiRoutes(config: AppConfig, service: ChatService, tokens: Tokens, rea
             }
             // Leaves the group when it is the caller's own id; otherwise only the owner may do it.
             delete("/{id}/members/{userId}") {
-                val member = call.parameters["userId"].orEmpty().toUuid()
+                val member = call.otherUserId()
                 if (service.removeMember(call.conversationId(), call.userId(), member)) realtime.memberRemoved(call.conversationId(), member)
                 call.respond(HttpStatusCode.NoContent)
             }
@@ -236,6 +262,8 @@ private fun ApplicationCall.userId(): UUID =
     principal<JWTPrincipal>()?.subject?.let(UUID::fromString) ?: throw ApiException(401, "unauthorized")
 
 private fun ApplicationCall.conversationId(): UUID = parameters["id"]?.toUuid() ?: throw ApiException(404, "not_found")
+
+private fun ApplicationCall.otherUserId(): UUID = parameters["userId"].orEmpty().toUuid()
 
 private fun ApplicationCall.messageId(): Long = parameters["messageId"]?.toLongOrNull() ?: throw ApiException(404, "not_found")
 

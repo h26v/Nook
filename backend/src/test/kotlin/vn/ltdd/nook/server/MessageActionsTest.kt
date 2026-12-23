@@ -34,7 +34,7 @@ class MessageActionsTest {
     private suspend fun HttpClient.chat(): Chat {
         val a = signUp("A", "0901234567")
         val b = signUp("B", "0888999000")
-        return Chat(this, a, b, post("/conversations/direct") { auth(a); json(DirectRequest(b.user.id)) }.body<ConversationDto>().id)
+        return Chat(this, a, b, directChat(a, b).id)
     }
 
     private val MessageDto.text get() = (body as MessageBodyDto.Text).text

@@ -39,7 +39,7 @@ object TestDb {
 
     suspend fun reset() = db.query {
         TransactionManager.current().exec(
-            "TRUNCATE hidden_messages, call_participants, call_logs, message_reads, messages, conversation_members, conversations, contacts, users RESTART IDENTITY CASCADE",
+            "TRUNCATE hidden_messages, call_participants, call_logs, message_reads, messages, conversation_members, conversations, contacts, friend_requests, users RESTART IDENTITY CASCADE",
         )
     }
 }
@@ -82,6 +82,18 @@ data class Session(val user: UserDto, val token: String, val refreshToken: Strin
 suspend fun HttpClient.signUp(name: String, phone: String, password: String = "secret1", username: String? = null): Session {
     val res: AuthResponse = post("/auth/signup") { json(SignUpRequest(name, phone, password, username)) }.body()
     return Session(res.user, res.accessToken, res.refreshToken)
+}
+
+/** Makes [a] and everyone in [others] friends: one side asks, the other accepts. */
+suspend fun HttpClient.befriend(a: Session, vararg others: Session) = others.forEach { b ->
+    post("/friend-requests") { auth(a); json(FriendRequest(b.user.id)) }
+    post("/friend-requests/${a.user.id}/accept") { auth(b) }
+}
+
+/** A direct chat between two people, who become friends first. */
+suspend fun HttpClient.directChat(a: Session, b: Session): ConversationDto {
+    befriend(a, b)
+    return post("/conversations/direct") { auth(a); json(DirectRequest(b.user.id)) }.body()
 }
 
 fun HttpRequestBuilder.auth(session: Session) = bearerAuth(session.token)

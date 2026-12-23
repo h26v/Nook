@@ -24,12 +24,21 @@ object Users : Table("users") {
     override val primaryKey = PrimaryKey(id)
 }
 
+/** Friends. A friendship has one row in each direction, so each side keeps its own [knowsPhone]. */
 object Contacts : Table("contacts") {
     val ownerId = javaUUID("owner_id")
     val contactId = javaUUID("contact_id")
     val knowsPhone = bool("knows_phone")
     val createdAt = long("created_at")
     override val primaryKey = PrimaryKey(ownerId, contactId)
+}
+
+object FriendRequests : Table("friend_requests") {
+    val fromId = javaUUID("from_id")
+    val toId = javaUUID("to_id")
+    val knowsPhone = bool("knows_phone")
+    val createdAt = long("created_at")
+    override val primaryKey = PrimaryKey(fromId, toId)
 }
 
 object Conversations : Table("conversations") {

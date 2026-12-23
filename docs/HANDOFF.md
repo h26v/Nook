@@ -119,8 +119,12 @@ Member 1 implements this and Member 2 consumes it. Change it only through a PR t
 | PATCH | `/me` | `{name?, bio?, username?}` | `User` |
 | GET | `/users/lookup` | `?phone=+84...` or `?username=minhanh` | `User`, or 404 |
 | GET | `/users/search` | `?q=tram` | `[User]`, at most 10 |
-| GET | `/contacts` | none | `[User]` |
-| POST | `/contacts` | `{userId, phone?}` | 204 |
+| GET | `/contacts` | none | `[User]`: the caller's friends |
+| DELETE | `/contacts/{userId}` | none; ends the friendship for both | 204 |
+| GET | `/friend-requests` | none | `[Friend]`, waiting for an answer, newest first |
+| POST | `/friend-requests` | `{userId, phone?}` | `Friend`; `relation` is `friend` when they had already asked |
+| POST | `/friend-requests/{userId}/accept` | none | `Friend`, or 404 `request_not_found` |
+| DELETE | `/friend-requests/{userId}` | none; declines theirs or takes back yours | 204 |
 | GET | `/conversations` | none | `[Conversation]` |
 | POST | `/conversations/direct` | `{userId, phone?}` | `Conversation` (existing or new) |
 | POST | `/conversations/group` | `{title, memberIds}` | `Conversation` |
@@ -143,9 +147,12 @@ Shapes mirror `android/.../data/Models.kt`:
   - `username` is unique: 3 to 20 characters, lowercase `a-z`, digits and `_`, starting with a letter. Clients may send
     it with a leading `@` or in upper case. Signing up without one creates one from the name. Errors: `invalid_username` (400), `username_taken` (409).
   - `phone` is `""` unless it is the reader's own number or one they already know. Someone found by username stays
-    without a number. After finding someone by phone, send that number as `phone` with `/contacts` or `/conversations/direct` to keep seeing it.
+    without a number. After finding someone by phone, send that number as `phone` with `/friend-requests` or `/conversations/direct` to keep seeing it.
   - `/users/search` takes part of a username (at least 2 characters, accents and a leading `@` are ignored). Exact and
     prefix matches come first, the caller is left out. Anything too short or impossible returns an empty list.
+- **Friend:** `{user, relation, at}`, where `relation` is `friend`, `incoming` (they asked the reader), `outgoing` (the reader asked
+  them) or `none`. Only friends can start a direct chat or add each other to a group (403 `not_friends`). Chats and groups that
+  exist go on after a friendship ends.
 - **Conversation:** `{id, isGroup, title, memberIds, pinned, unread, lastMessage?, avatarUrl?, ownerId?}`
 - **CallLog:** `{id, conversationId, direction, video, at, durationSec, answered}`, where `direction` is `incoming`, `outgoing`,
   `missed` or `declined` for the reader. An outgoing call with `answered: false` is one nobody picked up.
@@ -155,7 +162,7 @@ Shapes mirror `android/.../data/Models.kt`:
   - `{type: "photo", url, width, height, caption}`
   - `{type: "file", url, fileName, sizeBytes}`
   - `{type: "voice", url, seconds}`
-- Any member can add people to a group. New members see the whole history, but only messages sent after they joined
+- Any member can add their friends to a group. New members see the whole history, but only messages sent after they joined
   count as unread. Errors: `not_a_group` (400), `member_not_found` (404).
 - Any member can rename a group and change its photo. Only the owner (`ownerId`, at first whoever created it) can remove others. When the
   owner leaves, the member who has been there longest takes over. Errors: `invalid_title` (400), `not_owner` (403).
@@ -171,6 +178,7 @@ Shapes mirror `android/.../data/Models.kt`:
 | server to client | `message.status` | `{messageId, conversationId, status}` |
 | server to client | `conversation.updated` | `Conversation`: a group was created or changed (members, name, photo, owner) |
 | server to client | `conversation.removed` | `{conversationId}`: the user left the group or was removed from it |
+| server to client | `friend.updated` | `Friend`: a request was sent, answered or taken back, or a friendship ended; sent to both sides |
 | server to client | `message.updated` | `Message`: it was edited or recalled |
 | server to client | `message.hidden` | `{messageId, conversationId}`: another phone of the same user hid it |
 | both | `typing` | `{conversationId, userId}` |

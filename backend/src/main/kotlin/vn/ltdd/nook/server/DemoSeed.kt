@@ -25,14 +25,17 @@ class DemoSeed(private val db: Db, private val service: ChatService) {
             Triple("Lê Quốc Huy", "+84933221100", "Back end, Ktor, Postgres"),
             Triple("Phạm Thu Hà", "+84977001122", ""),
             Triple("Võ Gia Bảo", "+84966554433", "Tester bất đắc dĩ"),
-            // Not a contact of the demo account: used to demo "add a user by phone number or username".
+            // Not a friend of the demo account: used to demo "find someone and send a friend request".
             Triple("Hồ Ngọc Trâm", "+84888999000", "Mới dùng Nook"),
+            // Has asked the demo account to be friends.
+            Triple("Phan Nhật Nam", "+84399887766", "Bạn cùng lớp"),
         ).map { (name, phone, bio) ->
             val user = service.signUp(name, phone, PASSWORD)
             if (bio.isNotEmpty()) service.updateProfile(UUID.fromString(user.id), null, bio)
             UUID.fromString(user.id)
         }
         val (me, anh, ngoc, huy, ha, bao) = people
+        val nam = people.last()
 
         suspend fun say(conv: String, from: UUID, text: String) {
             service.send(UUID.fromString(conv), from, UUID.randomUUID().toString(), MessageBodyDto.Text(text))
@@ -40,7 +43,11 @@ class DemoSeed(private val db: Db, private val service: ChatService) {
 
         // The demo account found its friends by phone number.
         val phones = db.query { Users.selectAll().associate { it[Users.id] to it[Users.phone] } }
-        suspend fun openDirect(other: UUID) = service.openDirect(me, other, phones[other])
+        for (friend in listOf(anh, ngoc, huy, ha, bao)) {
+            service.requestFriend(me, friend, phones[friend])
+            service.acceptFriend(friend, me)
+        }
+        suspend fun openDirect(other: UUID) = service.openDirect(me, other)
 
         val withAnh = openDirect(anh).id
         say(withAnh, anh, "Tối nay nhóm mình chốt màn hình chat nhé?")
@@ -57,6 +64,7 @@ class DemoSeed(private val db: Db, private val service: ChatService) {
         say(withNgoc, ngoc, "Ember trên nền mực nhìn sang lắm. Giữ nhé.")
 
         openDirect(ha)
+        service.requestFriend(nam, me)
         log.info("Seeded demo data: sign in with 0901 234 567 / $PASSWORD")
     }
 

@@ -62,7 +62,7 @@ class UsernameTest {
     fun `suggestions are limited and show a number that is already known`() = apiTest { client ->
         val me = client.signUp("Me", "0901234567", username = "duong")
         val people = (0..11).map { client.signUp("U$it", "08889990" + "$it".padStart(2, '0'), username = "lan" + ('a' + it)) }
-        client.post("/contacts") { auth(me); json(AddContactRequest(people[0].user.id, phone = "+84888999000")) }
+        client.post("/friend-requests") { auth(me); json(FriendRequest(people[0].user.id, phone = "+84888999000")) }
         val found: List<UserDto> = client.get("/users/search") { auth(me); parameter("q", "lan") }.body()
         assertEquals(10, found.size)
         assertEquals(listOf("+84888999000", ""), found.take(2).map { it.phone })
@@ -83,14 +83,12 @@ class UsernameTest {
     }
 
     @Test
-    fun `two people can add each other by username`() = apiTest { client ->
+    fun `two people can find each other by username`() = apiTest { client ->
         val a = client.signUp("A", "0901234567", username = "duong")
         val b = client.signUp("B", "0888999000", username = "tram")
         for ((from, to) in listOf(a to b, b to a)) {
             val found: UserDto = client.get("/users/lookup") { auth(from); parameter("username", "@" + to.user.username.uppercase()) }.body()
             assertEquals(to.user.id, found.id)
-            client.post("/contacts") { auth(from); json(AddContactRequest(found.id)) }
-            assertEquals(listOf(to.user.id), client.get("/contacts") { auth(from) }.body<List<UserDto>>().map { it.id })
         }
         assertEquals(HttpStatusCode.NotFound, client.get("/users/lookup") { auth(a); parameter("username", "nobody") }.status)
         assertEquals(HttpStatusCode.BadRequest, client.get("/users/lookup") { auth(a); parameter("username", "?") }.status)
@@ -100,16 +98,18 @@ class UsernameTest {
     fun `a phone number is only visible to people who found the account by it`() = apiTest { client ->
         val a = client.signUp("A", "0901234567", username = "duong")
         val b = client.signUp("B", "0888999000", username = "tram")
-        suspend fun phoneInContacts() = client.get("/contacts") { auth(a) }.body<List<UserDto>>().single().phone
+        suspend fun phoneInContacts(who: Session = a) = client.get("/contacts") { auth(who) }.body<List<UserDto>>().single().phone
         assertEquals("", client.get("/users/lookup") { auth(a); parameter("username", "tram") }.body<UserDto>().phone)
-        client.post("/contacts") { auth(a); json(AddContactRequest(b.user.id)) }
-        client.post("/contacts") { auth(a); json(AddContactRequest(b.user.id, phone = "+84888000000")) }
+        client.befriend(a, b)
+        client.post("/friend-requests") { auth(a); json(FriendRequest(b.user.id, phone = "+84888000000")) }
         assertEquals("", phoneInContacts())
         assertEquals("", client.get("/users/known") { auth(a) }.body<List<UserDto>>().first { it.id == b.user.id }.phone)
 
         val found: UserDto = client.get("/users/lookup") { auth(a); parameter("phone", "0888999000") }.body()
         client.post("/conversations/direct") { auth(a); json(DirectRequest(found.id, found.phone)) }
         assertEquals("+84888999000", phoneInContacts())
+        // The other side learned nothing.
+        assertEquals("", phoneInContacts(b))
     }
 
     @Test

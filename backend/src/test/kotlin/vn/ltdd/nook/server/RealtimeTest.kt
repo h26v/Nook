@@ -15,7 +15,7 @@ class RealtimeTest {
     fun `new messages are pushed to members over the socket`() = apiTest { client ->
         val a = client.signUp("A", "0901234567")
         val b = client.signUp("B", "0888999000")
-        val conv: ConversationDto = client.post("/conversations/direct") { auth(a); json(DirectRequest(b.user.id)) }.body()
+        val conv: ConversationDto = client.directChat(a, b)
 
         client.webSocket("/ws?token=${a.token}") {
             val wsA = this
@@ -36,7 +36,7 @@ class RealtimeTest {
     fun `typing and read receipts reach the other member`() = apiTest { client ->
         val a = client.signUp("A", "0901234567")
         val b = client.signUp("B", "0888999000")
-        val conv: ConversationDto = client.post("/conversations/direct") { auth(a); json(DirectRequest(b.user.id)) }.body()
+        val conv: ConversationDto = client.directChat(a, b)
         val msg: MessageDto = client.post("/conversations/${conv.id}/messages") { auth(a); json(SendMessageRequest("c1", MessageBodyDto.Text("hello"))) }.body()
 
         client.webSocket("/ws?token=${a.token}") {
@@ -58,7 +58,7 @@ class RealtimeTest {
     fun `call signaling is relayed and recorded in the call history`() = apiTest { client ->
         val a = client.signUp("A", "0901234567")
         val b = client.signUp("B", "0888999000")
-        val conv: ConversationDto = client.post("/conversations/direct") { auth(a); json(DirectRequest(b.user.id)) }.body()
+        val conv: ConversationDto = client.directChat(a, b)
 
         client.webSocket("/ws?token=${a.token}") {
             val wsA = this
@@ -95,7 +95,7 @@ class RealtimeTest {
     fun `an unanswered call is missed for the callee`() = apiTest { client ->
         val a = client.signUp("A", "0901234567")
         val b = client.signUp("B", "0888999000")
-        val conv: ConversationDto = client.post("/conversations/direct") { auth(a); json(DirectRequest(b.user.id)) }.body()
+        val conv: ConversationDto = client.directChat(a, b)
 
         client.webSocket("/ws?token=${a.token}") {
             val wsA = this
@@ -118,7 +118,7 @@ class RealtimeTest {
     fun `a call the callee declines is not shown as missed`() = apiTest { client ->
         val a = client.signUp("A", "0901234567")
         val b = client.signUp("B", "0888999000")
-        val conv: ConversationDto = client.post("/conversations/direct") { auth(a); json(DirectRequest(b.user.id)) }.body()
+        val conv: ConversationDto = client.directChat(a, b)
 
         client.webSocket("/ws?token=${a.token}") {
             val wsA = this
@@ -142,7 +142,7 @@ class RealtimeTest {
         val a = client.signUp("A", "0901234567")
         val b = client.signUp("B", "0888999000")
         val stranger = client.signUp("S", "0977001122")
-        val conv: ConversationDto = client.post("/conversations/direct") { auth(a); json(DirectRequest(b.user.id)) }.body()
+        val conv: ConversationDto = client.directChat(a, b)
         client.webSocket("/ws?token=${stranger.token}") {
             emit("call.offer", CallOfferEvent.serializer(), CallOfferEvent("call3", conv.id, video = false, sdp = "s"))
         }
