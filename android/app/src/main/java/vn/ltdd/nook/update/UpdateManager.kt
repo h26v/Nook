@@ -43,7 +43,10 @@ interface UpdateInstaller {
     /** Whether the user lets this app install apps ("Install unknown apps"). */
     val allowed: Boolean
 
-    /** Whether an update installs without asking the user (Android 12+, once [allowed]). */
+    /**
+     * Whether an update may install without the user: Android does not ask (12+, once [allowed]), and the app is known
+     * to start again by itself afterwards. Otherwise messages would stop arriving until the user opens it.
+     */
     val silent: Boolean
 
     /** Opens the system screen where the user can allow it. */
@@ -71,7 +74,7 @@ sealed interface UpdateState {
 /**
  * Keeps the app up to date without a store. It looks for a new version when the app opens and every few hours,
  * downloads it on Wi-Fi, and installs it:
- * - where Android allows it ([UpdateInstaller.silent]), by itself once the app has been out of sight for a while;
+ * - where that is possible ([UpdateInstaller.silent]), by itself once the app has been out of sight for a while;
  * - otherwise when the user agrees ([offer] is what to ask about), after which Android asks once more.
  *
  * Installing closes the app, so it never happens during a call ([busy]).
@@ -87,6 +90,8 @@ class UpdateManager(
     private val unmetered: () -> Boolean,
     private val io: CoroutineDispatcher = Dispatchers.IO,
     private val now: () -> Long = System::currentTimeMillis,
+    /** Waits this many milliseconds. A plain delay stands still while the phone sleeps, so the app uses an alarm. */
+    private val pause: suspend (Long) -> Unit = { delay(it) },
 ) {
     private val _state = MutableStateFlow<UpdateState>(UpdateState.Idle)
     val state: StateFlow<UpdateState> = _state.asStateFlow()
@@ -94,8 +99,11 @@ class UpdateManager(
     /** The version the user said "later" to; not asked again until the app restarts. */
     private val postponed = MutableStateFlow(0)
 
+    /** A version that did not install unattended; only the user can start it again. */
+    private val refused = MutableStateFlow(0)
+
     /** An update to ask the user about: one that will not install by itself. */
-    val offer: StateFlow<UpdateState?> = combine(_state, postponed) { state, later ->
+    val offer: StateFlow<UpdateState?> = combine(_state, postponed, refused) { state, later, _ ->
         when (state) {
             is UpdateState.Available -> state.takeIf { it.update.versionCode != later }
             is UpdateState.Ready -> state.takeIf { it.update.versionCode != later && !installsItself(it.update) }
@@ -107,34 +115,42 @@ class UpdateManager(
     private var lastCheck: Long? = null
     private var installWhenAllowed = false
 
-    /** A version Android would not install unattended; only the user can start it again. */
-    private var refused = 0
+    /** When the wait for an unattended install began. */
+    private var waitingSince: Long? = null
 
     fun start() {
         scope.launch {
             foreground.collectLatest { visible ->
-                if (visible) {
-                    if (installWhenAllowed) {
-                        installWhenAllowed = false
-                        if (installer.allowed) install()
-                    }
-                } else {
-                    // Out of sight also means "picking a photo" or "taking one". Give the user time to come back.
-                    delay(AWAY_MS)
+                if (visible && installWhenAllowed) {
+                    installWhenAllowed = false
+                    if (installer.allowed) install()
                 }
+                if (visible) askIfOverdue()
                 while (true) {
                     val last = lastCheck
                     if (last == null || now() - last >= CHECK_EVERY_MS) check(byUser = false)
                     if (!visible) {
                         work?.join()
-                        busy.first { !it }
-                        val ready = _state.value as? UpdateState.Ready
-                        if (ready != null && installsItself(ready.update)) install()
+                        if (canInstallItself()) {
+                            // Out of sight also means "picking a photo" or "taking one". Give the user time to come back.
+                            waitingSince = now()
+                            pause(AWAY_MS)
+                            busy.first { !it }
+                            if (canInstallItself()) install()
+                        }
                     }
-                    delay(CHECK_EVERY_MS)
+                    pause(CHECK_EVERY_MS)
                 }
             }
         }
+    }
+
+    /** Some phones freeze an app soon after the user leaves it, and drop its alarms. Then nothing installs by itself. */
+    private fun askIfOverdue() {
+        val since = waitingSince ?: return
+        waitingSince = null
+        val ready = _state.value as? UpdateState.Ready ?: return
+        if (now() - since > 2 * AWAY_MS) refused.value = ready.update.versionCode
     }
 
     /** The one button of the settings row: does whatever comes next. */
@@ -158,7 +174,7 @@ class UpdateManager(
     /** Android's answer to [UpdateInstaller.install], when the app is still running to hear it. */
     fun installFailed(cancelledByUser: Boolean) {
         val update = installing() ?: return
-        refused = update.versionCode
+        refused.value = update.versionCode
         if (cancelledByUser) postponed.value = update.versionCode
         _state.value = if (cancelledByUser) UpdateState.Ready(update) else UpdateState.Failed(UpdateState.Step.Install)
     }
@@ -170,7 +186,7 @@ class UpdateManager(
      */
     fun installNeedsUser(asked: Boolean) {
         val update = installing() ?: return
-        refused = update.versionCode
+        refused.value = update.versionCode
         if (asked) postponed.value = update.versionCode
         _state.value = UpdateState.Ready(update)
     }
@@ -181,7 +197,9 @@ class UpdateManager(
         else -> null
     }
 
-    private fun installsItself(update: AppUpdate) = installer.silent && update.versionCode != refused
+    private fun canInstallItself() = (_state.value as? UpdateState.Ready)?.let { installsItself(it.update) } == true
+
+    private fun installsItself(update: AppUpdate) = installer.silent && update.versionCode != refused.value
 
     private fun check(byUser: Boolean) {
         if (work?.isActive == true || _state.value is UpdateState.Installing) return

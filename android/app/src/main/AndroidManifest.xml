@@ -18,6 +18,8 @@
     <!-- Installs new versions of this app from the Nook server (see update/UpdateManager.kt) -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
+    <!-- Keeps the phone awake while an update installs -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
@@ -57,6 +59,10 @@
 
         <receiver
             android:name=".update.InstallResultReceiver"
+            android:exported="false" />
+
+        <receiver
+            android:name=".update.UpdateAlarmReceiver"
             android:exported="false" />
 
         <receiver

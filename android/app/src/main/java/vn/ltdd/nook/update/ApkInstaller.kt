@@ -10,10 +10,12 @@ import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.content.IntentCompat
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import vn.ltdd.nook.BuildConfig
 import vn.ltdd.nook.NookApplication
 import java.io.File
 
@@ -27,8 +29,17 @@ fun isUnmetered(context: Context): Boolean {
 class ApkInstaller(private val context: Context) : UpdateInstaller {
     override val allowed: Boolean get() = context.packageManager.canRequestPackageInstalls()
 
+    private val prefs = context.getSharedPreferences("nook_update", Context.MODE_PRIVATE)
+
     // Android lets an app update itself unattended since version 12. It can still decide to ask.
-    override val silent: Boolean get() = Build.VERSION.SDK_INT >= 31 && allowed
+    override val silent: Boolean
+        get() = Build.VERSION.SDK_INT >= 31 && allowed && prefs.getInt(KEY_CAME_BACK, 0) == BuildConfig.VERSION_CODE
+
+    /**
+     * Android started this version right after installing it. Some phones (vivo, for one) keep apps from
+     * starting by themselves and never get here; there the user has to be around for an update.
+     */
+    fun cameBack() = prefs.edit().putInt(KEY_CAME_BACK, BuildConfig.VERSION_CODE).apply()
 
     override fun askPermission() {
         val settings = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + context.packageName))
@@ -36,8 +47,14 @@ class ApkInstaller(private val context: Context) : UpdateInstaller {
         runCatching { context.startActivity(settings) }
     }
 
+    override suspend fun install(apk: File) {
+        // Keeps a sleeping phone awake until Android is done. Never released: success ends the app, and it times out.
+        context.getSystemService(PowerManager::class.java).newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "nook:update").acquire(AWAKE_MS)
+        withContext(Dispatchers.IO) { commit(apk) }
+    }
+
     @SuppressLint("RequestInstallPackagesPolicy") // Not a store app: this is how it updates itself.
-    override suspend fun install(apk: File) = withContext(Dispatchers.IO) {
+    private fun commit(apk: File) {
         val installer = context.packageManager.packageInstaller
         val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
             // Anything but a new version of this very app is refused.
@@ -58,6 +75,11 @@ class ApkInstaller(private val context: Context) : UpdateInstaller {
             val result = PendingIntent.getBroadcast(context, id, Intent(context, InstallResultReceiver::class.java), flags)
             session.commit(result.intentSender)
         }
+    }
+
+    private companion object {
+        const val KEY_CAME_BACK = "came_back"
+        const val AWAKE_MS = 60_000L
     }
 }
 
@@ -85,6 +107,7 @@ class InstallResultReceiver : BroadcastReceiver() {
 class AppUpdatedReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (intent.action != Intent.ACTION_MY_PACKAGE_REPLACED) return
+        ApkInstaller(context).cameBack()
         val app = context.applicationContext as? NookApplication ?: return
         val pending = goAsync()
         app.onUpdated { pending.finish() }

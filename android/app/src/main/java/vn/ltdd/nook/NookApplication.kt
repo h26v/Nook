@@ -23,6 +23,7 @@ import java.util.concurrent.TimeUnit
 import vn.ltdd.nook.update.ApkInstaller
 import vn.ltdd.nook.update.NoUpdates
 import vn.ltdd.nook.update.RemoteUpdateSource
+import vn.ltdd.nook.update.UpdateAlarm
 import vn.ltdd.nook.update.UpdateManager
 import vn.ltdd.nook.update.isUnmetered
 
@@ -66,6 +67,8 @@ class NookApplication : Application() {
         )
     }
 
+    val updateAlarm: UpdateAlarm by lazy { UpdateAlarm(this) }
+
     private fun updateManager(calls: CallManager) = UpdateManager(
         source = if (BuildConfig.USE_FAKE_BACKEND) NoUpdates else RemoteUpdateSource(BuildConfig.SERVER_URL, http),
         installer = ApkInstaller(this),
@@ -75,6 +78,7 @@ class NookApplication : Application() {
         foreground = foreground.visible,
         busy = calls.inCall,
         unmetered = { isUnmetered(this) },
+        pause = updateAlarm::pause,
     )
 
     private var notifier: BackgroundNotifier? = null

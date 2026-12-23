@@ -2,6 +2,8 @@ package vn.ltdd.nook.update
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -61,10 +63,11 @@ class UpdateManagerTest {
     private val foreground = MutableStateFlow(true)
     private val busy = MutableStateFlow(false)
     private var wifi = true
+    private var frozen = false
 
     private fun TestScope.manager(installer: UpdateInstaller, current: Int = 2) = UpdateManager(
         source, installer, File(folder.root, "update"), current, backgroundScope, foreground, busy, { wifi },
-        io = StandardTestDispatcher(testScheduler), now = { testScheduler.currentTime },
+        io = StandardTestDispatcher(testScheduler), now = { testScheduler.currentTime }, pause = { if (frozen) awaitCancellation() else delay(it) },
     ).also {
         it.start()
         runCurrent()
@@ -111,6 +114,50 @@ class UpdateManagerTest {
         foreground.value = false
         advanceTimeBy(UpdateManager.AWAY_MS + 1)
         assertEquals(listOf("nook-3.apk"), installer.installed.map { it.name })
+    }
+
+    @Test
+    fun `the app stays open on a phone where it would not start again by itself`() = runTest {
+        val installer = Installer(allowed = true, canBeSilent = false)
+        val updates = manager(installer)
+        foreground.value = false
+        advanceTimeBy(UpdateManager.AWAY_MS * 5)
+        assertTrue(installer.installed.isEmpty())
+        assertEquals("the user is asked instead", UpdateState.Ready(update), updates.offer.value)
+    }
+
+    @Test
+    fun `an update found while the app is away also waits before it installs`() = runTest {
+        source.latest = null
+        val installer = Installer(allowed = true, canBeSilent = true)
+        manager(installer)
+        foreground.value = false
+        runCurrent()
+        source.latest = update
+        advanceTimeBy(UpdateManager.CHECK_EVERY_MS + 1)
+        assertEquals(1, source.downloads)
+        assertTrue(installer.installed.isEmpty())
+        advanceTimeBy(UpdateManager.AWAY_MS)
+        assertEquals(1, installer.installed.size)
+    }
+
+    @Test
+    fun `the user is asked when the phone froze the app instead of letting it update`() = runTest {
+        val installer = Installer(allowed = true, canBeSilent = true)
+        val updates = manager(installer)
+        frozen = true
+        foreground.value = false
+        advanceTimeBy(UpdateManager.AWAY_MS)
+        foreground.value = true
+        runCurrent()
+        assertNull("back too soon to tell", updates.offer.value)
+
+        foreground.value = false
+        advanceTimeBy(UpdateManager.AWAY_MS * 3)
+        foreground.value = true
+        runCurrent()
+        assertEquals(UpdateState.Ready(update), updates.offer.value)
+        assertTrue(installer.installed.isEmpty())
     }
 
     @Test

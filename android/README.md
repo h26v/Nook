@@ -38,8 +38,8 @@ adb reverse tcp:9000 tcp:9000   # only when the server stores files in MinIO
 ./gradlew :app:assembleDebug -Pnook.backend=remote -Pnook.serverUrl=http://192.168.1.20:8080
 ```
 
-The version in the Profile tab tells the builds apart: `0.2.0dev` uses the demo data or a server on this computer or the local network,
-`0.2.0` a real server.
+The version in the Profile tab tells the builds apart: `0.2.1dev` uses the demo data or a server on this computer or the local network,
+`0.2.1` a real server.
 
 The fake back end keeps every screen working without a server, and the unit tests use it.
 In fake mode attachments are shown from the device and calls are simulated.
@@ -127,6 +127,10 @@ Debug builds do not update themselves; `-Pnook.selfUpdate=true` turns it on for 
   - The open chat is separate state (`openChatId`), so the same state renders as either a single-pane or a two-pane layout.
 - **Updates:** `UpdateManager` decides what to do and when. `RemoteUpdateSource` talks to the server and `ApkInstaller` to Android's
   `PackageInstaller`. Installing stops the app, so `AppUpdatedReceiver` starts the background connection of the new version.
+  Some phones (vivo, for one) do not let an app start by itself, and it would miss messages until it is opened. So an update only installs
+  unattended when the installed version was itself started by `AppUpdatedReceiver`; otherwise the app asks. The timer is `UpdateAlarm`,
+  because a coroutine `delay` stands still while the phone sleeps or the app is frozen, and would then install the moment the user
+  opens the app. If the time passes without an install (vivo also drops the alarms of an app it freezes), the app asks when it is opened.
 - **Font:** Be Vietnam Pro (SIL OFL), downloaded from github.com/google/fonts. It fully supports Vietnamese diacritics.
 
 ## Testing on LDPlayer
