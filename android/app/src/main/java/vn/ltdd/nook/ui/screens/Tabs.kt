@@ -11,6 +11,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.launch
+import vn.ltdd.nook.BuildConfig
+import vn.ltdd.nook.ui.Format
 import vn.ltdd.nook.ui.components.NookField
 import android.content.Intent
 import android.widget.Toast
@@ -69,6 +71,7 @@ import vn.ltdd.nook.ui.components.NookIcons
 import vn.ltdd.nook.ui.components.pressable
 import vn.ltdd.nook.ui.components.scrollReveal
 import vn.ltdd.nook.ui.theme.Nook
+import vn.ltdd.nook.update.UpdateState
 
 @Composable
 internal fun TabHeader(title: String, action: (@Composable () -> Unit)? = null) {
@@ -115,6 +118,9 @@ fun ProfileTab(
     backgroundAllowed: Boolean = true,
     onAllowBackground: () -> Unit = {},
     onChangePassword: suspend (current: String, new: String) -> String? = { _, _ -> null },
+    /** Null hides the update row (the app does not update itself). */
+    update: UpdateState? = null,
+    onUpdate: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val inviteText = stringResource(R.string.invite_message)
@@ -195,6 +201,24 @@ fun ProfileTab(
             }
             SettingRow(NookIcons.Lock, stringResource(R.string.change_password), Nook.Sea, onClick = { changingPassword = true }) {
                 Icon(NookIcons.ChevronRight, null, tint = Nook.Mist, modifier = Modifier.size(18.dp))
+            }
+            if (update != null) {
+                val waiting = update is UpdateState.Available || update is UpdateState.Ready
+                val failed = update is UpdateState.Failed
+                SettingRow(
+                    NookIcons.Download,
+                    updateLabel(update),
+                    Nook.Iris,
+                    labelColor = if (waiting) Nook.Ember else if (failed) Nook.Danger else Nook.Bone,
+                    onClick = onUpdate,
+                ) {
+                    val side = when (update) {
+                        is UpdateState.Available -> Format.fileSize(update.update.sizeBytes)
+                        is UpdateState.Downloading -> stringResource(R.string.percent, (update.progress * 100).toInt())
+                        else -> BuildConfig.VERSION_NAME
+                    }
+                    Text(side, style = MaterialTheme.typography.labelMedium, color = Nook.Mist)
+                }
             }
             SettingRow(NookIcons.LogOut, stringResource(R.string.sign_out), Nook.Danger, labelColor = Nook.Danger, onClick = { confirmSignOut = true }, divider = false) {}
         }

@@ -209,4 +209,25 @@
     <string name="error_password_mismatch">The two passwords do not match</string>
     <string name="error_wrong_password">Current password is wrong</string>
     <string name="allow_background">Allow Nook to run in the background</string>
+    <string name="update_check">Check for updates</string>
+    <string name="update_checking">Checking for updates…</string>
+    <string name="update_none">Nook is up to date</string>
+    <string name="update_row_download">Download version %1$s</string>
+    <string name="update_downloading">Downloading version %1$s</string>
+    <string name="update_row_install">Install version %1$s</string>
+    <string name="update_installing">Installing the update…</string>
+    <string name="update_failed_check">Could not check for updates · Tap to retry</string>
+    <string name="update_failed_download">Download failed · Tap to retry</string>
+    <string name="update_failed_install">Could not install the update · Tap to retry</string>
+    <string name="percent">%1$d%%</string>
+    <string name="update_available_title">Nook %1$s is out</string>
+    <string name="update_available_body">You are on mobile data. The update is %1$s.</string>
+    <string name="update_download">Download</string>
+    <string name="update_ready_title">Nook %1$s is ready</string>
+    <string name="update_ready_body">Installing takes a few seconds and closes the app. If Android asks, allow Nook to install apps.</string>
+    <string name="update_install">Install</string>
+    <string name="update_later">Later</string>
+    <string name="channel_updates">App updates</string>
+    <string name="update_done_title">Nook %1$s is installed</string>
+    <string name="update_done_body">Tap to open the new version</string>
 </resources>

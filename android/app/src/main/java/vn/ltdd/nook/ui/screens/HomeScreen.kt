@@ -66,6 +66,8 @@ fun HomeScreen(app: AppViewModel, repository: ChatRepository) {
         if (missing) askNotifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
     }
 
+    vn.ltdd.nook.ui.LocalAppServices.current.updates?.let { UpdateDialog(it) }
+
     val unread = (inbox.pinned + inbox.recent).sumOf { it.unread }
     val tabs = listOf(
         PillTab(NookIcons.Chat, stringResource(R.string.tab_chats), badge = unread),
@@ -212,6 +214,8 @@ private fun TabPane(
             else -> {
                 val prefs = vn.ltdd.nook.ui.LocalAppServices.current.notifications
                 val notificationsOn by (prefs?.enabled ?: kotlinx.coroutines.flow.MutableStateFlow(true)).collectAsStateWithLifecycle()
+                val updates = vn.ltdd.nook.ui.LocalAppServices.current.updates
+                val update = updates?.state?.collectAsStateWithLifecycle()?.value
                 val ctx = androidx.compose.ui.platform.LocalContext.current
                 // Re-checked every time the screen resumes (the user may come back from Settings).
                 var backgroundAllowed by androidx.compose.runtime.remember { androidx.compose.runtime.mutableStateOf(true) }
@@ -229,6 +233,8 @@ private fun TabPane(
                     onChangePassword = repository::changePassword,
                     backgroundAllowed = backgroundAllowed,
                     onAllowBackground = { vn.ltdd.nook.notify.requestBackgroundRun(ctx) },
+                    update = update,
+                    onUpdate = { updates?.next() },
                 )
             }
         }

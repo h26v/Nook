@@ -203,4 +203,25 @@
     <string name="error_password_mismatch">Hai mật khẩu không khớp</string>
     <string name="error_wrong_password">Mật khẩu hiện tại không đúng</string>
     <string name="allow_background">Cho phép Nook chạy nền</string>
+    <string name="update_check">Kiểm tra bản cập nhật</string>
+    <string name="update_checking">Đang kiểm tra bản cập nhật…</string>
+    <string name="update_none">Đang dùng bản mới nhất</string>
+    <string name="update_row_download">Tải bản %1$s</string>
+    <string name="update_downloading">Đang tải bản %1$s</string>
+    <string name="update_row_install">Cài bản %1$s</string>
+    <string name="update_installing">Đang cài bản cập nhật…</string>
+    <string name="update_failed_check">Không kiểm tra được · Chạm để thử lại</string>
+    <string name="update_failed_download">Tải không thành công · Chạm để thử lại</string>
+    <string name="update_failed_install">Không cài được bản cập nhật · Chạm để thử lại</string>
+    <string name="percent">%1$d%%</string>
+    <string name="update_available_title">Đã có Nook %1$s</string>
+    <string name="update_available_body">Bạn đang dùng dữ liệu di động. Bản cập nhật nặng %1$s.</string>
+    <string name="update_download">Tải về</string>
+    <string name="update_ready_title">Nook %1$s đã sẵn sàng</string>
+    <string name="update_ready_body">Cài đặt mất vài giây và sẽ đóng ứng dụng. Nếu Android hỏi, hãy cho phép Nook cài đặt ứng dụng.</string>
+    <string name="update_install">Cài đặt</string>
+    <string name="update_later">Để sau</string>
+    <string name="channel_updates">Cập nhật ứng dụng</string>
+    <string name="update_done_title">Đã cập nhật Nook %1$s</string>
+    <string name="update_done_body">Chạm để mở bản mới</string>
 </resources>

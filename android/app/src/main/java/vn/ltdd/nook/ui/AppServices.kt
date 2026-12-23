@@ -17,6 +17,8 @@ class AppServices(
     val openChatRequests: kotlinx.coroutines.flow.MutableStateFlow<String?> = kotlinx.coroutines.flow.MutableStateFlow(null),
     /** Notification settings; null in previews and tests. */
     val notifications: vn.ltdd.nook.notify.NotificationPrefs? = null,
+    /** Installs new versions; null where the app does not update itself (debug builds, previews, tests). */
+    val updates: vn.ltdd.nook.update.UpdateManager? = null,
 )
 
 val LocalAppServices = staticCompositionLocalOf { AppServices() }

@@ -105,7 +105,7 @@ If `ChatRepository` needs new methods (paging, upload progress), agree on them w
 
 Member 1 implements this and Member 2 consumes it. Change it only through a PR that both approve.
 
-- All endpoints except auth require `Authorization: Bearer <accessToken>`.
+- All endpoints except auth and `/app` require `Authorization: Bearer <accessToken>`.
 - JSON fields are camelCase.
 - Phone numbers are always E.164 (`+84901234567`).
 - Times are epoch milliseconds.
@@ -135,6 +135,7 @@ Member 1 implements this and Member 2 consumes it. Change it only through a PR t
 | POST | `/conversations/{id}/read` | `{upToMessageId}` | 204 |
 | POST | `/uploads` | `{fileName, mimeType, sizeBytes}` | `{uploadUrl, fileUrl}` |
 | GET | `/calls` | none | `[CallLog]` |
+| GET | `/app/latest` | none, no sign-in needed | `{versionCode, versionName, path, sha256, sizeBytes}`, or 204 when nothing is published |
 
 Shapes mirror `android/.../data/Models.kt`:
 

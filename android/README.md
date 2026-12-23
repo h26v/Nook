@@ -69,6 +69,19 @@ Release builds are signed with a key described in `android/keystore.properties`.
 The signed APK is `app/build/outputs/apk/release/app-release.apk`. Without `keystore.properties`, release builds fall back to the debug key so CI still builds.
 The APK is about 55 MB because WebRTC ships native libraries for four CPU types.
 
+### App updates
+
+Release builds update themselves from the server they talk to (`GET /app/latest`). The app looks for a new version when it opens
+and every 6 hours, and downloads it on Wi-Fi; on mobile data it asks first. Then:
+
+- **Android 12 and newer:** once the user has allowed Nook to "install unknown apps", updates install by themselves after the app
+  has been in the background for 2 minutes, never during a call.
+- **Older versions, or without that permission:** the app shows a dialog, and Android asks to confirm.
+
+To publish a version, raise `versionCode` and `versionName` in `app/build.gradle.kts`, build the release APK, and follow
+"Publishing an app update" in [`../backend/README.md`](../backend/README.md). Android only accepts an update signed with the same key.
+Debug builds do not update themselves; `-Pnook.selfUpdate=true` turns it on for testing, `false` turns it off in a release build.
+
 ## Rubric mapping
 
 | Criterion | Where in the code |
@@ -85,7 +98,8 @@ The APK is about 55 MB because WebRTC ships native libraries for four CPU types.
 | Multimedia and files | Photo picker, camera, documents and voice notes (`media/Media.kt`), uploaded with presigned URLs, shown with Coil and played with ExoPlayer (`ChatScreen.kt`) |
 | Screen rotation | State lives in ViewModels. Screens wider than 720dp switch to a two-pane layout (`HomeScreen.kt`); calls and recordings survive rotation |
 | Creative feature: calls | 1-1 and group voice and video calls over WebRTC (`call/WebRtcCallEngine.kt`), front and back camera, signaling over the WebSocket, incoming call screen (`CallScreen.kt`, `CallViewModel.kt`, `GroupCallViewModel.kt`, `call/CallManager.kt`) |
-| Unit tests | `app/src/test`: 108 tests for PhoneNumbers, both repositories (MockWebServer), mappers and the ViewModels, including calls |
+| Updates itself | `update/UpdateManager.kt`: finds, downloads and installs new versions from the Nook server; the row in Profile shows the state |
+| Unit tests | `app/src/test`: 127 tests for PhoneNumbers, both repositories (MockWebServer), mappers, the ViewModels (including calls) and the updater |
 
 ## Architecture
 
@@ -108,6 +122,8 @@ The APK is about 55 MB because WebRTC ships native libraries for four CPU types.
   video, so it is smaller than in a 1-1 call (480x360, 350 kbit/s).
 - **Navigation:** the screen stack lives in `AppViewModel`.
   - The open chat is separate state (`openChatId`), so the same state renders as either a single-pane or a two-pane layout.
+- **Updates:** `UpdateManager` decides what to do and when. `RemoteUpdateSource` talks to the server and `ApkInstaller` to Android's
+  `PackageInstaller`. Installing stops the app, so `AppUpdatedReceiver` starts the background connection of the new version.
 - **Font:** Be Vietnam Pro (SIL OFL), downloaded from github.com/google/fonts. It fully supports Vietnamese diacritics.
 
 ## Testing on LDPlayer

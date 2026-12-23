@@ -105,6 +105,8 @@ python -m venv .venv && .venv/Scripts/pip install -r tools/requirements.txt   # 
 | GET | `/users/known` | Everyone the user shares a conversation with or has as a contact (names for group members) |
 | GET | `/conversations/{id}` | One conversation (used when a message arrives for a conversation the app has not loaded) |
 | POST | `/conversations/{id}/pin` | `{pinned}`: per-member pin |
+| GET | `/app/latest` | The newest Android app: `{versionCode, versionName, path, sha256, sizeBytes}`, or 204. No sign-in needed |
+| GET | `/app/releases/{file}` | The APK that `path` points to |
 | WS | `presence` | `{userId, online}`: pushed to known users when someone connects or disconnects |
 
 Error responses are `{"error": "<code>"}`, for example `invalid_phone`, `phone_taken`, `wrong_credentials`, `too_few_members`.
@@ -144,3 +146,17 @@ uses `https://<domain>`. You can then drop the `8080` port from the firewall.
 
 To update: `git pull`, then run the same `up -d --build` command. Data lives in the `pgdata` and `uploads` volumes;
 back them up before removing anything with `down -v`.
+
+### Publishing an app update
+
+The server offers the APK in its release folder (`RELEASE_DIR`, `./releases` next to the compose file on a VPS) to the
+apps that use it. Build the release APK with a higher `versionCode` (see `android/README.md`), then:
+
+```bash
+tools/publish-release.sh ../android/app/build/outputs/apk/release releases
+scp releases/nook-<versionCode>.apk <vps>:nook/backend/releases/    # the APK first
+scp releases/latest.json <vps>:nook/backend/releases/
+```
+
+No restart is needed. Never publish two different files with the same `versionCode`: a proxy such as Cloudflare may still
+hold the old one, and the app refuses a file whose checksum does not match. To withdraw a release, delete `latest.json`.

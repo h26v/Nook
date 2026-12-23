@@ -2,7 +2,6 @@ package vn.ltdd.nook.notify
 
 import android.Manifest
 import android.annotation.SuppressLint
-import android.app.Activity
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -16,7 +15,6 @@ import android.content.pm.ServiceInfo
 import android.media.AudioAttributes
 import android.media.RingtoneManager
 import android.os.Build
-import android.os.Bundle
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -29,7 +27,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import vn.ltdd.nook.BuildConfig
 import vn.ltdd.nook.MainActivity
 import vn.ltdd.nook.NookApplication
 import vn.ltdd.nook.R
@@ -86,35 +87,17 @@ class BackgroundNotifier(
     private val calls: CallManager?,
     private val prefs: NotificationPrefs,
     private val scope: CoroutineScope,
+    private val foreground: StateFlow<Boolean>,
 ) {
     private val manager = NotificationManagerCompat.from(app)
-    private var started = 0
-    private val _foreground = MutableStateFlow(false)
 
     fun start() {
         createChannels()
-        app.registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
-            override fun onActivityStarted(activity: Activity) {
-                started++
-                _foreground.value = true
-            }
-
-            override fun onActivityStopped(activity: Activity) {
-                started = (started - 1).coerceAtLeast(0)
-                _foreground.value = started > 0
-            }
-
-            override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
-            override fun onActivityResumed(activity: Activity) = Unit
-            override fun onActivityPaused(activity: Activity) = Unit
-            override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
-            override fun onActivityDestroyed(activity: Activity) = Unit
-        })
 
         // Keep the connection service running while signed in with notifications on. It is started while the
         // app is visible (Android forbids starting foreground services from the background) and keeps running.
         scope.launch {
-            combine(repository.currentUser, prefs.enabled, _foreground) { user, enabled, fg -> Triple(user != null, enabled, fg) }
+            combine(repository.currentUser, prefs.enabled, foreground) { user, enabled, fg -> Triple(user != null, enabled, fg) }
                 .distinctUntilChanged()
                 .collect { (signedIn, enabled, foreground) ->
                     when {
@@ -127,7 +110,7 @@ class BackgroundNotifier(
 
         scope.launch {
             repository.incomingMessages.collect { message ->
-                if (!_foreground.value && prefs.enabled.value) showMessage(message)
+                if (!foreground.value && prefs.enabled.value) showMessage(message)
             }
         }
 
@@ -136,7 +119,7 @@ class BackgroundNotifier(
                 calls.incoming.collect { call ->
                     if (call == null) {
                         manager.cancel(CALL_ID)
-                    } else if (!_foreground.value && prefs.enabled.value) {
+                    } else if (!foreground.value && prefs.enabled.value) {
                         val caller = repository.users.value[call.fromUserId]?.name ?: app.getString(R.string.app_name)
                         val group = if (call.group) repository.conversations.value.firstOrNull { it.id == call.conversationId }?.title.orEmpty() else ""
                         showIncomingCall(call.callId, caller, group, call.video)
@@ -144,6 +127,36 @@ class BackgroundNotifier(
                 }
             }
         }
+    }
+
+    /**
+     * Installing an update stops the app and its service. Android lets the new version start the service again
+     * from the background right after that, so messages keep arriving without opening the app.
+     */
+    fun resumeAfterUpdate(done: () -> Unit) {
+        scope.launch {
+            withTimeoutOrNull(UPDATE_RESUME_MS) { repository.sessionReady.first { it } }
+            if (repository.currentUser.value != null && prefs.enabled.value) {
+                RealtimeService.start(app)
+                showUpdated()
+            }
+            done()
+        }
+    }
+
+    @SuppressLint("MissingPermission") // checked by canPost()
+    private fun showUpdated() {
+        if (!canPost()) return
+        val open = PendingIntent.getActivity(app, UPDATED_ID, Intent(app, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
+        val notification = NotificationCompat.Builder(app, CHANNEL_UPDATES)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(app.getString(R.string.update_done_title, BuildConfig.VERSION_NAME))
+            .setContentText(app.getString(R.string.update_done_body))
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setAutoCancel(true)
+            .setContentIntent(open)
+            .build()
+        runCatching { manager.notify(UPDATED_ID, notification) }
     }
 
     private fun createChannels() {
@@ -166,6 +179,9 @@ class BackgroundNotifier(
             NotificationChannel(CHANNEL_CONNECTION, app.getString(R.string.channel_connection), NotificationManager.IMPORTANCE_MIN).apply {
                 setShowBadge(false)
             },
+        )
+        nm.createNotificationChannel(
+            NotificationChannel(CHANNEL_UPDATES, app.getString(R.string.channel_updates), NotificationManager.IMPORTANCE_LOW),
         )
     }
 
@@ -248,7 +264,10 @@ class BackgroundNotifier(
         const val CHANNEL_MESSAGES = "messages"
         const val CHANNEL_CALLS = "calls"
         const val CHANNEL_CONNECTION = "connection"
+        const val CHANNEL_UPDATES = "updates"
         const val CALL_ID = 2
+        const val UPDATED_ID = 3
+        private const val UPDATE_RESUME_MS = 8_000L
         const val SERVICE_ID = 1
     }
 }

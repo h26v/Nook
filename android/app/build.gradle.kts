@@ -26,14 +26,16 @@ android {
         applicationId = "vn.ltdd.nook"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
 
         buildConfigField("boolean", "USE_FAKE_BACKEND", (nookBackend != "remote").toString())
         buildConfigField("String", "SERVER_URL", "\"$nookServerUrl\"")
         // Debug builds show the demo account on the sign-in screen and may talk to a plain-HTTP server on the LAN.
         buildConfigField("boolean", "SHOW_DEMO_HINT", nookProp("nook.demoHint", "true"))
         manifestPlaceholders["networkSecurityConfig"] = "@xml/network_security_config_dev"
+        // Release builds update themselves from the server. Debug builds have another signature, so they could not.
+        buildConfigField("boolean", "SELF_UPDATE", nookProp("nook.selfUpdate", "false"))
     }
 
     // Release signing reads android/keystore.properties (never committed). Without it, release builds
@@ -58,6 +60,7 @@ android {
             // Release builds hide the demo password and only allow HTTPS, unless asked for (e.g. a LAN demo):
             //   -Pnook.demoHint=true   -Pnook.allowHttp=true
             buildConfigField("boolean", "SHOW_DEMO_HINT", nookProp("nook.demoHint", "false"))
+            buildConfigField("boolean", "SELF_UPDATE", nookProp("nook.selfUpdate", "true"))
             manifestPlaceholders["networkSecurityConfig"] =
                 if (nookProp("nook.allowHttp", "false") == "true") "@xml/network_security_config_dev" else "@xml/network_security_config"
         }
