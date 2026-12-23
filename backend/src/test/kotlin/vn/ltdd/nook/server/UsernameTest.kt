@@ -14,6 +14,7 @@ import java.util.UUID
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 class UsernameTest {
 
@@ -26,6 +27,45 @@ class UsernameTest {
         assertNull(Usernames.normalize("a".repeat(21)))
         assertEquals("dangkhanhlinh", Usernames.baseFor("Đặng Khánh Linh"))
         assertEquals("user", Usernames.baseFor("李"))
+    }
+
+    @Test
+    fun `search terms accept what people type while looking for a username`() {
+        assertEquals("tram", Usernames.searchTerm(" @Trâm "))
+        assertEquals("dangkhanh", Usernames.searchTerm("Đặng Khánh"))
+        assertEquals("_a1", Usernames.searchTerm("_a1"))
+        assertNull(Usernames.searchTerm("t"))
+        assertNull(Usernames.searchTerm("@"))
+        assertNull(Usernames.searchTerm("a%"))
+        assertNull(Usernames.searchTerm("a".repeat(21)))
+    }
+
+    @Test
+    fun `part of a username suggests matching people, best match first`() = apiTest { client ->
+        val me = client.signUp("Me", "0901234567", username = "tram_me")
+        listOf("hongoctram", "tramanh", "tram", "ngoc_anh", "ngocxanh").forEachIndexed { i, name -> client.signUp("U$i", "088899900$i", username = name) }
+        suspend fun search(q: String) = client.get("/users/search") { auth(me); parameter("q", q) }.body<List<UserDto>>()
+
+        // The exact name, then names that start with it, then the rest. Never yourself.
+        assertEquals(listOf("tram", "tramanh", "hongoctram"), search("@Trâm").map { it.username })
+        assertTrue(search("tram").all { it.phone.isEmpty() })
+        // "_" is an ordinary character here, not a wildcard.
+        assertEquals(listOf("ngoc_anh"), search("c_a").map { it.username })
+        assertEquals(emptyList(), search("t"))
+        assertEquals(emptyList(), search("%%"))
+        assertEquals(emptyList(), search("nobody"))
+        assertEquals(HttpStatusCode.Unauthorized, client.get("/users/search") { parameter("q", "tram") }.status)
+        assertEquals(HttpStatusCode.OK, client.get("/users/search") { auth(me) }.status)
+    }
+
+    @Test
+    fun `suggestions are limited and show a number that is already known`() = apiTest { client ->
+        val me = client.signUp("Me", "0901234567", username = "duong")
+        val people = (0..11).map { client.signUp("U$it", "08889990" + "$it".padStart(2, '0'), username = "lan" + ('a' + it)) }
+        client.post("/contacts") { auth(me); json(AddContactRequest(people[0].user.id, phone = "0888999000")) }
+        val found: List<UserDto> = client.get("/users/search") { auth(me); parameter("q", "lan") }.body()
+        assertEquals(10, found.size)
+        assertEquals(listOf("+84888999000", ""), found.take(2).map { it.phone })
     }
 
     @Test

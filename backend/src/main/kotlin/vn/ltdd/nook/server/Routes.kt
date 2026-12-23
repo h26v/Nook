@@ -65,6 +65,7 @@ fun Route.apiRoutes(config: AppConfig, service: ChatService, tokens: Tokens, rea
                 call.respond(service.lookup(phone))
             }
         }
+        get("/users/search") { call.respond(service.searchUsernames(call.request.queryParameters["q"].orEmpty(), call.userId())) }
         // Not in contract v0: everyone the user shares a conversation with, so group members have names.
         get("/users/known") { call.respond(service.knownUsers(call.userId())) }
 

@@ -6,6 +6,7 @@ import io.ktor.client.request.get
 import io.ktor.client.request.post
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class RealtimeTest {
@@ -87,6 +88,7 @@ class RealtimeTest {
         assertEquals("outgoing", callsA.single().direction)
         assertEquals("incoming", callsB.single().direction)
         assertTrue(callsB.single().video)
+        assertEquals(listOf(true, true), listOf(callsA, callsB).map { it.single().answered })
     }
 
     @Test
@@ -108,6 +110,8 @@ class RealtimeTest {
         val callsB: List<CallLogDto> = client.get("/calls") { auth(b) }.body()
         assertEquals("missed", callsB.single().direction)
         assertEquals(0, callsB.single().durationSec)
+        val callsA: List<CallLogDto> = client.get("/calls") { auth(a) }.body()
+        assertEquals("outgoing" to false, callsA.single().let { it.direction to it.answered })
     }
 
     @Test
@@ -130,6 +134,7 @@ class RealtimeTest {
         val callsB: List<CallLogDto> = client.get("/calls") { auth(b) }.body()
         assertEquals("outgoing", callsA.single().direction)
         assertEquals("declined", callsB.single().direction)
+        assertFalse(callsA.single().answered)
     }
 
     @Test

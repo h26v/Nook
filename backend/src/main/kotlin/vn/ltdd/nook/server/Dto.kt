@@ -77,6 +77,8 @@ data class CallLogDto(
     val video: Boolean,
     val at: Long,
     val durationSec: Int,
+    /** Whether anyone picked up; an unanswered call also has a duration of 0. */
+    val answered: Boolean,
 )
 
 // ---- Requests and responses ----

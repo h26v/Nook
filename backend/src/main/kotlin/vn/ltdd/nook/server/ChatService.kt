@@ -1,6 +1,7 @@
 package vn.ltdd.nook.server
 
 import org.jetbrains.exposed.v1.core.JoinType
+import org.jetbrains.exposed.v1.core.LikePattern
 import org.jetbrains.exposed.v1.core.ResultRow
 import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.and
@@ -11,6 +12,7 @@ import org.jetbrains.exposed.v1.core.isNull
 import org.jetbrains.exposed.v1.core.lessEq
 import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.less
+import org.jetbrains.exposed.v1.core.like
 import org.jetbrains.exposed.v1.core.neq
 import org.jetbrains.exposed.v1.exceptions.ExposedSQLException
 import org.jetbrains.exposed.v1.jdbc.JdbcTransaction
@@ -104,6 +106,23 @@ class ChatService(
     suspend fun lookupUsername(username: String, asker: UUID): UserDto {
         val clean = Usernames.normalize(username) ?: throw ApiException(400, "invalid_username")
         return db.query { Users.selectAll().where { Users.username eq clean }.singleOrNull()?.toUser(knownPhones(asker)) } ?: throw ApiException(404, "not_found")
+    }
+
+    /**
+     * Suggestions while [asker] types: usernames that contain [query], the ones that start with it first.
+     * Like [lookupUsername] it does not reveal phone numbers. Too little to go on finds nobody.
+     */
+    suspend fun searchUsernames(query: String, asker: UUID): List<UserDto> {
+        val term = Usernames.searchTerm(query) ?: return emptyList()
+        return db.query {
+            // "_" is allowed in usernames but means "any character" in LIKE.
+            val literal = LikePattern.ofLiteral(term)
+            val any = LikePattern("%", literal.escapeChar)
+            Users.selectAll().where { (Users.username like any + literal + any) and (Users.id neq asker) }
+                .orderBy((Users.username like literal + any) to SortOrder.DESC, Users.username to SortOrder.ASC)
+                .limit(MAX_SUGGESTIONS)
+                .map { it.toUser(knownPhones(asker)) }
+        }
     }
 
     suspend fun contacts(owner: UUID): List<UserDto> = db.query {
@@ -400,7 +419,7 @@ class ChatService(
             val from = if (group == null) answered else mine?.get(CallParticipants.joinedAt)?.let { j -> answered?.let { maxOf(it, j) } }
             val to = if (group == null) row[CallLogs.endedAt] else mine?.get(CallParticipants.leftAt)
             val duration = if (from != null && to != null) ((to - from) / 1000).toInt().coerceAtLeast(0) else 0
-            CallLogDto(row[CallLogs.id], row[CallLogs.conversationId].toString(), direction, row[CallLogs.video], row[CallLogs.startedAt], duration)
+            CallLogDto(row[CallLogs.id], row[CallLogs.conversationId].toString(), direction, row[CallLogs.video], row[CallLogs.startedAt], duration, answered != null)
         }
     }
 
@@ -552,5 +571,6 @@ class ChatService(
     private companion object {
         /** PostgreSQL's SQLSTATE for a broken unique constraint. */
         const val UNIQUE_VIOLATION = "23505"
+        const val MAX_SUGGESTIONS = 10
     }
 }
