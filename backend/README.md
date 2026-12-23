@@ -55,8 +55,8 @@ All settings are environment variables.
 ```
 
 Docker must be running: the tests start a PostgreSQL container once and empty the tables before each test.
-They cover auth, profile, usernames and their migration, lookup, contacts, direct and group conversations, adding members,
-paging, read receipts, uploads, WebSocket push, typing, presence, and 1-1 and group call signaling with the call history.
+They cover auth, profile, usernames and their migration, lookup and search, contacts, direct and group conversations, adding and
+removing members, group name and photo, editing, recalling and hiding messages, paging, read receipts, uploads, WebSocket push, typing, presence, and 1-1 and group call signaling with the call history.
 
 ## Testing calls without a second phone
 
@@ -80,6 +80,12 @@ python -m venv .venv && .venv/Scripts/pip install -r tools/requirements.txt   # 
 - **Usernames** are unique and lowercase. `V3__usernames.sql` gives accounts from before usernames one made from their name.
 - **Phone privacy**: a username is meant to be shared, a phone number is not. `contacts.knows_phone` records who found whom by
   number; everyone else gets an empty `phone`. Contacts from before `V5__contact_knows_phone.sql` could only be made by number, so they keep it.
+- **Username search** matches any part of a username, so a signed-in user can find accounts they do not know. It never reveals a phone
+  number that lookup would not, and returns at most 10 people. The scan is fine for thousands of accounts; beyond that, add a `pg_trgm` index.
+- **Groups** have one owner (`V6__group_owner_and_photo.sql`). Someone who leaves keeps their name in the old messages, but no longer
+  gets anything from the group, and is taken out of a running call.
+- **Recalling** erases the content from the database and deletes the attachment if the sender uploaded it. **Hiding** only adds a
+  `hidden_messages` row for one user. Apps from before `V7__edit_and_recall_messages.sql` show a recalled message as an empty text.
 - **Direct chats** have a unique `direct_key` (the two user ids sorted), so `POST /conversations/direct` is idempotent.
 - **Messages** use a growing numeric id for ordering. `clientId` is unique per sender, so retrying a send returns the stored copy.
 - **Read receipts** are a read pointer per member (`message_reads`). A message is `seen` once another member's pointer passes it.

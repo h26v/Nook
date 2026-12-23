@@ -118,14 +118,20 @@ Member 1 implements this and Member 2 consumes it. Change it only through a PR t
 | GET | `/me` | none | `User` |
 | PATCH | `/me` | `{name?, bio?, username?}` | `User` |
 | GET | `/users/lookup` | `?phone=+84...` or `?username=minhanh` | `User`, or 404 |
+| GET | `/users/search` | `?q=tram` | `[User]`, at most 10 |
 | GET | `/contacts` | none | `[User]` |
 | POST | `/contacts` | `{userId, phone?}` | 204 |
 | GET | `/conversations` | none | `[Conversation]` |
 | POST | `/conversations/direct` | `{userId, phone?}` | `Conversation` (existing or new) |
 | POST | `/conversations/group` | `{title, memberIds}` | `Conversation` |
 | POST | `/conversations/{id}/members` | `{memberIds}` | `Conversation` with the new members |
+| PATCH | `/conversations/{id}` | `{title?, avatarUrl?}`, groups only; `avatarUrl: ""` removes the photo | `Conversation` |
+| DELETE | `/conversations/{id}/members/{userId}` | none; your own id leaves the group | 204 |
 | GET | `/conversations/{id}/messages` | `?before=<millis>&limit=50` | `[Message]`, newest last |
 | POST | `/conversations/{id}/messages` | `{clientId, body}` | `Message` |
+| PATCH | `/conversations/{id}/messages/{messageId}` | `{text}` | `Message` |
+| POST | `/conversations/{id}/messages/{messageId}/recall` | none; removes it for everyone | `Message` |
+| DELETE | `/conversations/{id}/messages/{messageId}` | none; hides it for the caller only | 204 |
 | POST | `/conversations/{id}/read` | `{upToMessageId}` | 204 |
 | POST | `/uploads` | `{fileName, mimeType, sizeBytes}` | `{uploadUrl, fileUrl}` |
 | GET | `/calls` | none | `[CallLog]` |
@@ -137,8 +143,12 @@ Shapes mirror `android/.../data/Models.kt`:
     it with a leading `@` or in upper case. Signing up without one creates one from the name. Errors: `invalid_username` (400), `username_taken` (409).
   - `phone` is `""` unless it is the reader's own number or one they already know. Someone found by username stays
     without a number. After finding someone by phone, send that number as `phone` with `/contacts` or `/conversations/direct` to keep seeing it.
-- **Conversation:** `{id, isGroup, title, memberIds, pinned, unread, lastMessage?}`
-- **Message:** `{id, clientId, conversationId, senderId, sentAt, status, body}`
+  - `/users/search` takes part of a username (at least 2 characters, accents and a leading `@` are ignored). Exact and
+    prefix matches come first, the caller is left out. Anything too short or impossible returns an empty list.
+- **Conversation:** `{id, isGroup, title, memberIds, pinned, unread, lastMessage?, avatarUrl?, ownerId?}`
+- **CallLog:** `{id, conversationId, direction, video, at, durationSec, answered}`, where `direction` is `incoming`, `outgoing`,
+  `missed` or `declined` for the reader. An outgoing call with `answered: false` is one nobody picked up.
+- **Message:** `{id, clientId, conversationId, senderId, sentAt, status, body, editedAt?, recalled}`. A recalled message has an empty text as its body.
 - **Message body:** one of these:
   - `{type: "text", text}`
   - `{type: "photo", url, width, height, caption}`
@@ -146,6 +156,10 @@ Shapes mirror `android/.../data/Models.kt`:
   - `{type: "voice", url, seconds}`
 - Any member can add people to a group. New members see the whole history, but only messages sent after they joined
   count as unread. Errors: `not_a_group` (400), `member_not_found` (404).
+- Any member can rename a group and change its photo. Only the owner (`ownerId`, at first whoever created it) can remove others. When the
+  owner leaves, the member who has been there longest takes over. Errors: `invalid_title` (400), `not_owner` (403).
+- Only the sender can edit (text only) or recall a message; anyone can hide one for themselves. Errors: `not_editable` (400),
+  `not_sender` (403), `message_recalled` (409).
 - `clientId` is generated on the device so an optimistic message can be matched with the server copy.
 
 **WebSocket `/ws?token=<accessToken>`:** each frame is `{type, data}`.
@@ -154,7 +168,10 @@ Shapes mirror `android/.../data/Models.kt`:
 |---|---|---|
 | server to client | `message.new` | `Message` |
 | server to client | `message.status` | `{messageId, conversationId, status}` |
-| server to client | `conversation.updated` | `Conversation`: a group was created or got new members |
+| server to client | `conversation.updated` | `Conversation`: a group was created or changed (members, name, photo, owner) |
+| server to client | `conversation.removed` | `{conversationId}`: the user left the group or was removed from it |
+| server to client | `message.updated` | `Message`: it was edited or recalled |
+| server to client | `message.hidden` | `{messageId, conversationId}`: another phone of the same user hid it |
 | both | `typing` | `{conversationId, userId}` |
 | client to server | `read` | `{conversationId, upToMessageId}` |
 | both | `call.offer` / `call.answer` | `{callId, conversationId, video, sdp}` |
@@ -172,7 +189,7 @@ reach only that participant, with `fromUserId` filled in by the server.
 | server to client | `call.ring` | `{callId, conversationId, video, fromUserId}`: sent to the other members when a call starts |
 | server to client | `call.participants` | `{callId, requestId, conversationId, video, userIds}`: the answer to `call.join` |
 | server to client | `call.joined` / `call.left` | `{callId, userId}` |
-| server to client | `call.end` | `{callId, reason}`: `hangup`, `cancelled`, `declined`, `full` or `ended` |
+| server to client | `call.end` | `{callId, reason}`: `hangup`, `cancelled`, `declined`, `full`, `ended` or `removed` (from the group) |
 
 1. The client joins with a new `callId`. If the group is already in a call, `call.participants` answers with the `callId` and
    `video` of that call; `requestId` is the id the client sent.

@@ -74,16 +74,18 @@ The APK is about 55 MB because WebRTC ships native libraries for four CPU types.
 | Criterion | Where in the code |
 |---|---|
 | Direct and group chat | `ui/screens/ChatScreen.kt`, `ChatViewModel.kt`; realtime in `data/remote/RemoteChatRepository.kt` |
+| Edit, recall or delete a message | Long-press it in the chat (`MessageMenu` in `ChatScreen.kt`) |
 | Search (diacritic-insensitive) | `InboxViewModel.kt` (`SearchText`) |
-| Add users by phone number or username | `data/PhoneNumbers.kt`, `data/Usernames.kt`, `ui/screens/PeopleScreens.kt`, server `GET /users/lookup` |
-| Add people to a group | `ui/screens/GroupMembersScreen.kt` (tap the group name in the chat) |
+| Add users by phone number or username | `data/PhoneNumbers.kt`, `data/Usernames.kt`, `ui/screens/PeopleScreens.kt`, server `GET /users/lookup`. Typing part of a username suggests people (`GET /users/search`) |
+| Manage a group | `ui/screens/GroupMembersScreen.kt` (tap the group name in the chat): name, photo, adding and removing people, leaving |
+| Call history | `ui/screens/CallHistory.kt`: the Calls tab with filters (missed, incoming, outgoing), and past calls between the messages of a chat |
 | Emoji | `ui/components/EmojiPanel.kt`, on top of `androidx.emoji2:emoji2-emojipicker` |
 | Account management | Sign in and sign up (`AuthScreen.kt`), edit profile, sign out (`Tabs.kt`, `PeopleScreens.kt`); tokens in DataStore (`data/remote/TokenStore.kt`) |
 | Multiple languages | `res/values` (EN), `res/values-vi` (VI), switchable in-app via `components/Language.kt` |
 | Multimedia and files | Photo picker, camera, documents and voice notes (`media/Media.kt`), uploaded with presigned URLs, shown with Coil and played with ExoPlayer (`ChatScreen.kt`) |
 | Screen rotation | State lives in ViewModels. Screens wider than 720dp switch to a two-pane layout (`HomeScreen.kt`); calls and recordings survive rotation |
 | Creative feature: calls | 1-1 and group voice and video calls over WebRTC (`call/WebRtcCallEngine.kt`), front and back camera, signaling over the WebSocket, incoming call screen (`CallScreen.kt`, `CallViewModel.kt`, `GroupCallViewModel.kt`, `call/CallManager.kt`) |
-| Unit tests | `app/src/test`: 95 tests for PhoneNumbers, both repositories (MockWebServer), mappers and the ViewModels, including calls |
+| Unit tests | `app/src/test`: 108 tests for PhoneNumbers, both repositories (MockWebServer), mappers and the ViewModels, including calls |
 
 ## Architecture
 
@@ -91,7 +93,7 @@ The APK is about 55 MB because WebRTC ships native libraries for four CPU types.
   - Each screen has a ViewModel that exposes state as `StateFlow`.
 - **Data:** the `ChatRepository` interface, with two implementations chosen in `NookApplication`:
   - `FakeChatRepository`: in-memory demo data.
-  - `RemoteChatRepository`: Retrofit for REST, an OkHttp WebSocket for pushed events (`message.new`, `message.status`, `conversation.updated`, `typing`, `presence`, `call.*`).
+  - `RemoteChatRepository`: Retrofit for REST, an OkHttp WebSocket for pushed events (`message.new`, `message.status`, `message.updated`, `message.hidden`, `conversation.updated`, `conversation.removed`, `typing`, `presence`, `call.*`).
     Sends are optimistic: a message appears at once and is replaced by the server copy, matched on `clientId`.
     A 401 triggers one token refresh (`TokenAuthenticator`), and the socket reconnects with backoff and catches up.
 - **Starting up:** `ChatRepository.sessionReady` turns true once the stored session has been read. Until then `NookRoot` shows an
@@ -127,6 +129,7 @@ As required by the assignment, the team discloses the following:
 - All UI code in this directory (design system, screens, `FakeChatRepository`, unit tests) was written with help from the AI assistant **Claude (Anthropic)** during a working session on 2026-11-10.
 - The remote data layer (`data/remote`), media (`media/`), calls (`call/`, `CallViewModel.kt`), the back end (`../backend`), the CI workflow and the related tests were written with help from **Claude (Anthropic)** during a working session on 2026-11-11.
 - Usernames, adding people to a group, group calls, the emoji panel, switching the camera and the fixed start screen, with their server side and tests, were written with help from **Claude (Anthropic)** during working sessions up to 2026-12-22.
+- The call history filters, username suggestions, group management, editing, recalling and deleting messages, and sending several photos at once, with their server side and tests, were written with help from **Claude (Anthropic)** on 2026-12-23.
 - Whoever merges each part must understand it and be able to explain it during the oral defense. The team fills in the table below when assigning work:
 
 | Part | Member responsible for explaining it |
