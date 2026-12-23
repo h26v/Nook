@@ -203,6 +203,7 @@
     <string name="error_password_mismatch">Hai mật khẩu không khớp</string>
     <string name="error_wrong_password">Mật khẩu hiện tại không đúng</string>
     <string name="allow_background">Cho phép Nook chạy nền</string>
+    <string name="app_version">Phiên bản</string>
     <string name="update_check">Kiểm tra bản cập nhật</string>
     <string name="update_checking">Đang kiểm tra bản cập nhật…</string>
     <string name="update_none">Đang dùng bản mới nhất</string>

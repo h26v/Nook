@@ -118,7 +118,7 @@ fun ProfileTab(
     backgroundAllowed: Boolean = true,
     onAllowBackground: () -> Unit = {},
     onChangePassword: suspend (current: String, new: String) -> String? = { _, _ -> null },
-    /** Null hides the update row (the app does not update itself). */
+    /** Null when the app does not update itself; the row then only shows the version. */
     update: UpdateState? = null,
     onUpdate: () -> Unit = {},
 ) {
@@ -202,7 +202,11 @@ fun ProfileTab(
             SettingRow(NookIcons.Lock, stringResource(R.string.change_password), Nook.Sea, onClick = { changingPassword = true }) {
                 Icon(NookIcons.ChevronRight, null, tint = Nook.Mist, modifier = Modifier.size(18.dp))
             }
-            if (update != null) {
+            if (update == null) {
+                SettingRow(NookIcons.Download, stringResource(R.string.app_version), Nook.Iris) {
+                    Text(BuildConfig.VERSION_NAME, style = MaterialTheme.typography.labelMedium, color = Nook.Mist)
+                }
+            } else {
                 val waiting = update is UpdateState.Available || update is UpdateState.Ready
                 val failed = update is UpdateState.Failed
                 SettingRow(

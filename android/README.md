@@ -38,6 +38,9 @@ adb reverse tcp:9000 tcp:9000   # only when the server stores files in MinIO
 ./gradlew :app:assembleDebug -Pnook.backend=remote -Pnook.serverUrl=http://192.168.1.20:8080
 ```
 
+The version in the Profile tab tells the builds apart: `0.2.0dev` uses the demo data or a server on this computer or the local network,
+`0.2.0` a real server.
+
 The fake back end keeps every screen working without a server, and the unit tests use it.
 In fake mode attachments are shown from the device and calls are simulated.
 

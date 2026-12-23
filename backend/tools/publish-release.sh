@@ -15,6 +15,8 @@ code=$(field versionCode)
 name=$(field versionName)
 apk="$from/$(field outputFile)"
 [[ $code =~ ^[0-9]+$ && -n $name && -f $apk ]] || { echo "No release build in $from" >&2; exit 1; }
+# Everyone would update to an app that cannot reach the real server.
+[[ $name != *dev ]] || { echo "$name is a development build: build with -Pnook.backend=remote and the real nook.serverUrl" >&2; exit 1; }
 
 mkdir -p "$to"
 file="nook-$code.apk"
