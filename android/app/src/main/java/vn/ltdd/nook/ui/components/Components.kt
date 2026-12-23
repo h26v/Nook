@@ -40,7 +40,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,12 +53,14 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -254,6 +258,9 @@ fun NookField(
     singleLine: Boolean = true,
     leading: (@Composable () -> Unit)? = null,
 ) {
+    // Starts with the cursor after the text that is already there, not in front of it.
+    var field by remember { mutableStateOf(TextFieldValue(value, TextRange(value.length))) }
+    val shown = if (field.text == value) field else field.copy(text = value)
     val borderColor by animateColorAsState(if (error != null) Nook.Danger else Nook.Line, label = "fieldBorder")
     Column(modifier) {
         Text(label, style = MaterialTheme.typography.labelMedium, color = Nook.Mist)
@@ -277,8 +284,11 @@ fun NookField(
                     Text(placeholder, style = MaterialTheme.typography.bodyLarge, color = Nook.Mist.copy(alpha = 0.6f))
                 }
                 BasicTextField(
-                    value = value,
-                    onValueChange = onValueChange,
+                    value = shown,
+                    onValueChange = {
+                        field = it
+                        if (it.text != value) onValueChange(it.text)
+                    },
                     singleLine = singleLine,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(color = Nook.Bone),
                     cursorBrush = SolidColor(Nook.Ember),

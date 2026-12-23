@@ -52,6 +52,8 @@ private val NookTypography = Typography(
     displayMedium = style(36, FontWeight.SemiBold, 42, -0.03),
     headlineLarge = style(30, FontWeight.SemiBold, 36, -0.025),
     headlineMedium = style(24, FontWeight.SemiBold, 30, -0.02),
+    // Material uses this one for dialog titles.
+    headlineSmall = style(19, FontWeight.SemiBold, 24, -0.01),
     titleLarge = style(19, FontWeight.SemiBold, 24, -0.01),
     titleMedium = style(16, FontWeight.Medium, 22),
     titleSmall = style(14, FontWeight.Medium, 20),
