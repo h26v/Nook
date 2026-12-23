@@ -108,6 +108,8 @@ data class CallLogDto(
 @Serializable data class PinRequest(val pinned: Boolean)
 @Serializable data class UploadRequest(val fileName: String, val mimeType: String, val sizeBytes: Long)
 @Serializable data class UploadResponse(val uploadUrl: String, val fileUrl: String)
+/** The newest Android app. [path] is relative to the server, so it works for every address the app uses. */
+@Serializable data class AppReleaseDto(val versionCode: Int, val versionName: String, val path: String, val sha256: String, val sizeBytes: Long)
 @Serializable data class ErrorResponse(val error: String)
 
 /** One entry of WebRTC's `iceServers`. TURN entries carry short-lived credentials. */

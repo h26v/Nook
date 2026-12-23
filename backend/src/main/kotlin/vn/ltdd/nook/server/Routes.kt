@@ -1,7 +1,9 @@
 package vn.ltdd.nook.server
 
+import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.server.http.content.LocalFileContent
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.auth.authenticate
 import io.ktor.server.auth.jwt.JWTPrincipal
@@ -25,6 +27,18 @@ import java.util.UUID
 /** REST endpoints from the API contract in docs/HANDOFF.md. */
 fun Route.apiRoutes(config: AppConfig, service: ChatService, tokens: Tokens, realtime: Realtime, storage: FileStorage) {
     get("/health") { call.respond(mapOf("status" to "ok")) }
+
+    // The app's built-in updater. Public, like the APK itself: there may be nobody signed in yet.
+    val releases = Releases(config.releaseDir)
+    get("/app/latest") {
+        val release = withContext(Dispatchers.IO) { releases.latest() }
+        if (release == null) call.respond(HttpStatusCode.NoContent) else call.respond(release.first)
+    }
+    get("/app/releases/{file}") {
+        val apk = withContext(Dispatchers.IO) { releases.latest() }?.second?.takeIf { it.name == call.parameters["file"] }
+            ?: throw ApiException(404, "not_found")
+        call.respond(LocalFileContent(apk, ContentType("application", "vnd.android.package-archive")))
+    }
 
     route("/auth") {
         post("/signup") {

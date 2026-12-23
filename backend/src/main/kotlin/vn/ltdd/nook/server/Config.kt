@@ -40,6 +40,8 @@ data class AppConfig(
     val stunUrls: List<String> = listOf(DEFAULT_STUN),
     /** TURN relay for calls between phones behind NAT; null when not configured. */
     val turn: TurnConfig? = null,
+    /** Folder with the Android app that `GET /app/latest` offers as an update. */
+    val releaseDir: String = "releases",
 ) {
     companion object {
         fun fromEnv(env: Map<String, String> = System.getenv()): AppConfig {
@@ -64,6 +66,7 @@ data class AppConfig(
                 seedDemo = env["SEED_DEMO"]?.toBooleanStrictOrNull() ?: false,
                 stunUrls = env["STUN_URLS"]?.let(::splitList) ?: listOf(DEFAULT_STUN),
                 turn = turnFromEnv(env),
+                releaseDir = env["RELEASE_DIR"] ?: "releases",
             )
         }
 

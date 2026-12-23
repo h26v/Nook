@@ -47,10 +47,13 @@ services:
       JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET in vps.env}
       STORAGE: local
       UPLOAD_DIR: /app/uploads
+      RELEASE_DIR: /app/releases
       # Without this the JVM only takes 25% of the container's memory, which is tight on a 1 GB VPS.
       JAVA_OPTS: ${JAVA_OPTS:--XX:MaxRAMPercentage=60}
     volumes:
       - uploads:/app/uploads
+      # Android app updates, copied here by hand (see README, "Publishing an app update").
+      - ./releases:/app/releases:ro
     ports:
       - "${HTTP_PORT:-8080}:8080"
     logging: *logging
