@@ -18,7 +18,7 @@ fun nookProp(name: String, default: String): String =
 val nookBackend = nookProp("nook.backend", "fake")
 val nookServerUrl = nookProp("nook.serverUrl", "http://10.0.2.2:8080")
 
-// Demo data, or a server on this computer or the local network: the version then says "dev" (0.2.1dev),
+// Demo data, or a server on this computer or the local network: the version then says "dev" (0.3.0dev),
 // so such a build is not mistaken for one that talks to the real server.
 val localServer = Regex("""https?://(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.).*""")
 val isDevBuild = nookBackend != "remote" || localServer.matches(nookServerUrl)
@@ -31,8 +31,8 @@ android {
         applicationId = "vn.ltdd.nook"
         minSdk = 26
         targetSdk = 36
-        versionCode = 3
-        versionName = "0.2.1" + if (isDevBuild) "dev" else ""
+        versionCode = 4
+        versionName = "0.3.0" + if (isDevBuild) "dev" else ""
 
         buildConfigField("boolean", "USE_FAKE_BACKEND", (nookBackend != "remote").toString())
         buildConfigField("String", "SERVER_URL", "\"$nookServerUrl\"")

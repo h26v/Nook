@@ -14,7 +14,7 @@ It runs against the Ktor back end in [`../backend`](../backend/README.md), or fu
 ```
 
 - The APK is written to `app/build/outputs/apk/debug/app-debug.apk`.
-- Demo account: `0901 234 567` / `123456`. To demo adding a friend, look up `0888 999 000` or the username `hongoctram`.
+- Demo account: `0901 234 567` / `123456`. To demo a friend request, look up `0888 999 000` or the username `hongoctram`.
 
 ### Choosing the back end
 
@@ -38,8 +38,8 @@ adb reverse tcp:9000 tcp:9000   # only when the server stores files in MinIO
 ./gradlew :app:assembleDebug -Pnook.backend=remote -Pnook.serverUrl=http://192.168.1.20:8080
 ```
 
-The version in the Profile tab tells the builds apart: `0.2.1dev` uses the demo data or a server on this computer or the local network,
-`0.2.1` a real server.
+The version in the Profile tab tells the builds apart: `0.3.0dev` uses the demo data or a server on this computer or the local network,
+`0.3.0` a real server.
 
 The fake back end keeps every screen working without a server, and the unit tests use it.
 In fake mode attachments are shown from the device and calls are simulated.
@@ -92,7 +92,8 @@ Debug builds do not update themselves; `-Pnook.selfUpdate=true` turns it on for 
 | Direct and group chat | `ui/screens/ChatScreen.kt`, `ChatViewModel.kt`; realtime in `data/remote/RemoteChatRepository.kt` |
 | Edit, recall or delete a message | Long-press it in the chat (`MessageMenu` in `ChatScreen.kt`) |
 | Search (diacritic-insensitive) | `InboxViewModel.kt` (`SearchText`) |
-| Add users by phone number or username | `data/PhoneNumbers.kt`, `data/Usernames.kt`, `ui/screens/PeopleScreens.kt`, server `GET /users/lookup`. Typing part of a username suggests people (`GET /users/search`) |
+| Friends | `ui/screens/Friends.kt`: the Friends tab with requests to answer and requests sent, and unfriending. Only friends can start a chat or be added to a group |
+| Find people by phone number or username | `data/PhoneNumbers.kt`, `data/Usernames.kt`, `ui/screens/PeopleScreens.kt`, server `GET /users/lookup`. Typing part of a username suggests people (`GET /users/search`) |
 | Manage a group | `ui/screens/GroupMembersScreen.kt` (tap the group name in the chat): name, photo, adding and removing people, leaving |
 | Call history | `ui/screens/CallHistory.kt`: the Calls tab with filters (missed, incoming, outgoing), and past calls between the messages of a chat |
 | Emoji | `ui/components/EmojiPanel.kt`, on top of `androidx.emoji2:emoji2-emojipicker` |
@@ -152,14 +153,14 @@ As required by the assignment, the team discloses the following:
 - All UI code in this directory (design system, screens, `FakeChatRepository`, unit tests) was written with help from the AI assistant **Claude (Anthropic)** during a working session on 2026-11-10.
 - The remote data layer (`data/remote`), media (`media/`), calls (`call/`, `CallViewModel.kt`), the back end (`../backend`), the CI workflow and the related tests were written with help from **Claude (Anthropic)** during a working session on 2026-11-11.
 - Usernames, adding people to a group, group calls, the emoji panel, switching the camera and the fixed start screen, with their server side and tests, were written with help from **Claude (Anthropic)** during working sessions up to 2026-12-22.
-- The call history filters, username suggestions, group management, editing, recalling and deleting messages, and sending several photos at once, with their server side and tests, were written with help from **Claude (Anthropic)** on 2026-12-23.
+- The call history filters, username suggestions, group management, editing, recalling and deleting messages, sending several photos at once, updating the app from the server, and friend requests, with their server side and tests, were written with help from **Claude (Anthropic)** on 2026-12-23.
 - Whoever merges each part must understand it and be able to explain it during the oral defense. The team fills in the table below when assigning work:
 
 | Part | Member responsible for explaining it |
 |---|---|
 | Design system (`ui/theme`, `ui/components`) | _name_ |
 | Sign in, sign up, profile | _name_ |
-| Inbox, search, contacts | _name_ |
+| Inbox, search, friends | _name_ |
 | Chat screen, attachments | _name_ |
 | Calls, landscape layout | _name_ |
 | Unit tests | _name_ |
