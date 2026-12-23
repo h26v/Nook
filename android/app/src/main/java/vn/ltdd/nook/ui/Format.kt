@@ -38,6 +38,10 @@ object Format {
         }
     }
 
+    /** For the call history, where the time matters on any day: "14:05", "Yesterday 14:05", "03/11 14:05". */
+    fun dayAndTime(millis: Long, yesterday: String, now: Long = System.currentTimeMillis()): String =
+        if (dayIndex(now) <= dayIndex(millis)) clock(millis) else "${relativeTime(millis, yesterday, now)} ${clock(millis)}"
+
     fun clock(millis: Long): String = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(millis))
 
     fun duration(seconds: Int): String = "%d:%02d".format(seconds / 60, seconds % 60)

@@ -81,10 +81,9 @@ class FakeChatRepositoryTest {
     @Test
     fun `finds users by username without revealing their number`() = runRepo { repo ->
         repo.signIn("0901234567", "123456")
-        assertEquals("u8", repo.findByUsername("hongoctram")?.id)
-        assertEquals("", repo.findByUsername("hongoctram")?.phone)
-        assertNull(repo.findByUsername("hoangduong"))
-        assertNull(repo.findByUsername("nobody"))
+        assertEquals("u8" to "", repo.searchUsers("octram").single().let { it.id to it.phone })
+        assertTrue("Never suggests yourself", repo.searchUsers("hoangduong").isEmpty())
+        assertTrue(repo.searchUsers("nobody").isEmpty())
         // Whoever types the number knows it already.
         repo.findByPhone("+84888999000")
         assertEquals("+84888999000", repo.users.value["u8"]?.phone)

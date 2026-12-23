@@ -28,6 +28,7 @@ import org.junit.Before
 import org.junit.Test
 import vn.ltdd.nook.data.Attachment
 import vn.ltdd.nook.data.AuthResult
+import vn.ltdd.nook.data.CallDirection
 import vn.ltdd.nook.data.CallSignal
 import vn.ltdd.nook.data.MessageBody
 import vn.ltdd.nook.data.MessageStatus
@@ -388,17 +389,20 @@ class RemoteChatRepositoryTest {
     fun `finding by username keeps the number hidden, by phone passes it on when adding`() = runBlocking {
         routes["GET /users/lookup"] = { req ->
             when {
-                req.url.queryParameter("username") == "tram" -> json(UserDto.serializer(), tram.copy(phone = "", username = "tram"))
                 req.url.queryParameter("phone") == "+84888999000" -> json(UserDto.serializer(), tram.copy(username = "tram"))
                 else -> json("""{"error":"not_found"}""", 404)
             }
+        }
+        routes["GET /users/search"] = { req ->
+            val found = if (req.url.queryParameter("q") == "tra") listOf(tram.copy(phone = "", username = "tram")) else emptyList()
+            json(ApiJson.encodeToString(found))
         }
         routes["POST /contacts"] = { noContent() }
         val repo = repo()
         repo.signIn("0901234567", "123456")
 
-        assertNull(repo.findByUsername("nobody"))
-        val found = repo.findByUsername("tram")!!
+        assertEquals(emptyList<Any>(), repo.searchUsers("nobody"))
+        val found = repo.searchUsers("tra").single()
         assertEquals("tram" to "", found.username to found.phone)
         repo.addContact("u8")
         eventually { requests.any { it.method == "POST" && it.url.encodedPath == "/contacts" } }
@@ -407,7 +411,7 @@ class RemoteChatRepositoryTest {
 
         routes["POST /conversations/direct"] = { json(ConversationDto.serializer(), ConversationDto("c9", false, memberIds = listOf("me", "u8"))) }
         repo.findByPhone("+84888999000")
-        repo.findByUsername("tram")
+        repo.searchUsers("tra")
         assertEquals("A number we typed stays known", "+84888999000", repo.users.value["u8"]?.phone)
         repo.openDirect("u8")
         assertTrue(requests.first { it.url.encodedPath == "/conversations/direct" }.body!!.utf8().contains("+84888999000"))
@@ -504,6 +508,17 @@ class RemoteChatRepositoryTest {
         delay(50)
         repo.handle(frame("call.offer", """{"callId":"k1","conversationId":"c1","video":true,"sdp":"v=0","fromUserId":"u8"}"""))
         assertEquals(CallSignal.Offer("k1", "c1", true, "v=0", "u8"), signal.await())
+    }
+
+    @Test
+    fun `a call that never opened the call screen still shows up in the history`() = runBlocking {
+        val repo = repo()
+        repo.signIn("0901234567", "123456")
+        eventually { repo.synced.value }
+        assertEquals(emptyList<Any>(), repo.calls.value)
+        routes["GET /calls"] = { json(ApiJson.encodeToString(listOf(CallLogDto("k1", "c1", "missed", video = true, at = 5, durationSec = 0, answered = false)))) }
+        repo.handle(frame("call.end", """{"callId":"k1","reason":"cancelled"}"""))
+        eventually { repo.calls.value.singleOrNull()?.direction == CallDirection.Missed }
     }
 
     @Test

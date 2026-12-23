@@ -1,7 +1,9 @@
 package vn.ltdd.nook.data.remote
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import vn.ltdd.nook.data.CallDirection
 import vn.ltdd.nook.data.MessageBody
@@ -51,6 +53,9 @@ class ApiMappersTest {
         assertEquals(CallDirection.Missed, log.direction)
         assertEquals(CallDirection.Incoming, log.copy().let { CallLogDto("k", "c", "incoming", false, 1, 3).toModel().direction })
         assertEquals(CallDirection.Declined, CallLogDto("k", "c", "declined", false, 1, 0).toModel().direction)
+        assertTrue(CallLogDto("k", "c", "outgoing", false, 1, 0, answered = false).toModel().unansweredByOthers)
+        // Older servers do not say whether a call was answered.
+        assertFalse(ApiJson.decodeFromString<CallLogDto>("""{"id":"k","conversationId":"c","direction":"outgoing","video":false,"at":1,"durationSec":0}""").toModel().unansweredByOthers)
         // Same id, same avatar color on every launch.
         assertEquals(ApiMappers.hueOf("user-1"), ApiMappers.hueOf("user-1"), 0f)
     }

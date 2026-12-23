@@ -144,6 +144,7 @@ class FakeChatRepository(
             CallLog("k2", "c3", CallDirection.Missed, video = false, at = now() - 300 * minute, durationSec = 0),
             CallLog("k3", "c2", CallDirection.Outgoing, video = true, at = now() - 1600 * minute, durationSec = 2310),
             CallLog("k4", "c6", CallDirection.Outgoing, video = false, at = now() - 3000 * minute, durationSec = 95),
+            CallLog("k6", "c1", CallDirection.Outgoing, video = false, at = now() - 4400 * minute, durationSec = 0, answered = false),
             CallLog("k5", "c5", CallDirection.Missed, video = true, at = now() - 7000 * minute, durationSec = 0),
         )
     }
@@ -257,8 +258,9 @@ class FakeChatRepository(
         return found
     }
 
-    override suspend fun findByUsername(username: String): User? =
-        _users.value.values.firstOrNull { it.username == username && it.id != me.id }
+    override suspend fun searchUsers(term: String): List<User> =
+        _users.value.values.filter { term in it.username && it.id != me.id }
+            .sortedWith(compareByDescending<User> { it.username.startsWith(term) }.thenBy { it.username })
 
     private fun isTaken(username: String) = seedUsers.any { it.username == username && it.id != me.id }
 
@@ -308,7 +310,7 @@ class FakeChatRepository(
     }
 
     override fun logCall(conversationId: String, video: Boolean, durationSec: Int) {
-        val log = CallLog(nextId("k"), conversationId, CallDirection.Outgoing, video, now(), durationSec)
+        val log = CallLog(nextId("k"), conversationId, CallDirection.Outgoing, video, now(), durationSec, answered = durationSec > 0)
         _calls.update { listOf(log) + it }
     }
 }

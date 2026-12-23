@@ -42,12 +42,16 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
@@ -55,6 +59,10 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -83,16 +91,19 @@ import vn.ltdd.nook.ui.theme.Nook
 sealed interface LookupResult {
     data object Idle : LookupResult
     data object InvalidPhone : LookupResult
-    data object InvalidUsername : LookupResult
+    /** Too short to search for, or something no username contains. */
+    data object InvalidQuery : LookupResult
     data object NotFound : LookupResult
     data object Searching : LookupResult
     /** The server could not be reached. */
     data object Failed : LookupResult
-    data class Found(val user: User, val isContact: Boolean) : LookupResult
+    /** Best match first. */
+    data class Found(val users: List<User>) : LookupResult
 }
 
 data class PeopleState(
     val contacts: List<User> = emptyList(),
+    val contactIds: Set<String> = emptySet(),
     /** What was typed to find someone: a username or a phone number. */
     val query: String = "",
     val lookup: LookupResult = LookupResult.Idle,
@@ -106,32 +117,58 @@ data class PeopleState(
 class PeopleViewModel(private val repository: ChatRepository) : ViewModel() {
     private val form = MutableStateFlow(PeopleState())
 
+    /** The lookup in progress. Typing on or searching again replaces it, so an old answer never shows up late. */
+    private var lookupJob: Job? = null
+
     val state: StateFlow<PeopleState> = combine(form, repository.users, repository.contactIds) { f, users, ids ->
-        val lookup = (f.lookup as? LookupResult.Found)?.let { it.copy(isContact = it.user.id in ids) } ?: f.lookup
-        f.copy(contacts = ids.mapNotNull { users[it] }.sortedWith(compareBy(SearchText.vietnameseOrder) { it.shortName }), lookup = lookup)
+        f.copy(contacts = ids.mapNotNull { users[it] }.sortedWith(compareBy(SearchText.vietnameseOrder) { it.shortName }), contactIds = ids)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), PeopleState())
 
-    fun onQuery(v: String) = form.update { it.copy(query = v.take(24), lookup = LookupResult.Idle) }
+    /** Suggests people while a username is typed. A phone number is only looked up when asked for ([lookup]). */
+    fun onQuery(v: String) {
+        lookupJob?.cancel()
+        val query = v.take(24)
+        val term = if (isPhone(query)) null else Usernames.searchTerm(query)
+        form.update { it.copy(query = query, lookup = if (term == null) LookupResult.Idle else it.lookup.narrowedTo(term)) }
+        if (term == null) return
+        lookupJob = viewModelScope.launch {
+            delay(SUGGEST_DELAY_MS)
+            showResult { repository.searchUsers(term) }
+        }
+    }
 
-    /** Usernames start with a letter, so anything that starts like a number is a phone number. */
+    /** Suggestions that still match stay on screen until the new ones arrive, so the list does not flicker. */
+    private fun LookupResult.narrowedTo(term: String): LookupResult =
+        (this as? LookupResult.Found)?.users?.filter { term in it.username }?.takeIf { it.isNotEmpty() }
+            ?.let { LookupResult.Found(it) } ?: LookupResult.Searching
+
+    /** Looks up what was typed right away: a phone number, or part of a username. */
     fun lookup() {
-        val query = form.value.query.trim()
-        val byPhone = query.firstOrNull()?.let { it.isDigit() || it in "+(" } == true
-        val normalized = if (byPhone) PhoneNumbers.normalizeVn(query) else Usernames.normalize(query)
-        if (normalized == null) {
-            form.update { it.copy(lookup = if (byPhone) LookupResult.InvalidPhone else LookupResult.InvalidUsername) }
+        lookupJob?.cancel()
+        val query = form.value.query
+        val byPhone = isPhone(query)
+        val term = if (byPhone) PhoneNumbers.normalizeVn(query.trim()) else Usernames.searchTerm(query)
+        if (term == null) {
+            form.update { it.copy(lookup = if (byPhone) LookupResult.InvalidPhone else LookupResult.InvalidQuery) }
             return
         }
-        form.update { it.copy(lookup = LookupResult.Searching) }
-        viewModelScope.launch {
-            val result = try {
-                (if (byPhone) repository.findByPhone(normalized) else repository.findByUsername(normalized))?.let { LookupResult.Found(it, it.id in repository.contactIds.value) } ?: LookupResult.NotFound
-            } catch (_: java.io.IOException) {
-                LookupResult.Failed
-            }
-            // Typing something else meanwhile makes this answer stale.
-            form.update { if (it.query.trim() == query) it.copy(lookup = result) else it }
+        form.update { it.copy(lookup = if (byPhone) LookupResult.Searching else it.lookup.narrowedTo(term)) }
+        lookupJob = viewModelScope.launch {
+            showResult { if (byPhone) listOfNotNull(repository.findByPhone(term)) else repository.searchUsers(term) }
         }
+    }
+
+    /** Usernames start with a letter, so anything that starts like a number is a phone number. */
+    private fun isPhone(query: String) = query.trim().firstOrNull()?.let { it.isDigit() || it in "+(" } == true
+
+    private suspend fun showResult(find: suspend () -> List<User>) {
+        val result = try {
+            find().let { if (it.isEmpty()) LookupResult.NotFound else LookupResult.Found(it) }
+        } catch (_: java.io.IOException) {
+            LookupResult.Failed
+        }
+        currentCoroutineContext().ensureActive()
+        form.update { it.copy(lookup = result) }
     }
 
     fun addContact(userId: String) = repository.addContact(userId)
@@ -157,6 +194,11 @@ class PeopleViewModel(private val repository: ChatRepository) : ViewModel() {
         }
         return true
     }
+
+    private companion object {
+        /** Wait for a pause in typing instead of asking the server for every letter. */
+        const val SUGGEST_DELAY_MS = 300L
+    }
 }
 
 @Composable
@@ -177,7 +219,7 @@ fun NewChatScreen(viewModel: PeopleViewModel, onBack: () -> Unit, onOpenChat: (S
     val listState = rememberLazyListState()
     val error = when (state.lookup) {
         LookupResult.InvalidPhone -> R.string.error_phone_invalid
-        LookupResult.InvalidUsername -> R.string.error_username_invalid
+        LookupResult.InvalidQuery -> R.string.error_search_short
         else -> null
     }
     Column(Modifier.fillMaxSize().background(Nook.Ink).imePadding()) {
@@ -218,16 +260,28 @@ fun NewChatScreen(viewModel: PeopleViewModel, onBack: () -> Unit, onOpenChat: (S
                     }
                     AnimatedContent(
                         state.lookup,
+                        // The list updates in place while typing; only a different kind of answer is animated.
+                        contentKey = { it::class },
                         transitionSpec = { (fadeIn() + slideInVertically { it / 3 }) togetherWith fadeOut() },
                         label = "lookup",
                     ) { result ->
                         when (result) {
-                            is LookupResult.Found -> FoundCard(
-                                result,
-                                onMessage = { viewModel.openDirect(result.user.id, onOpenChat) },
-                                onAdd = { viewModel.addContact(result.user.id) },
-                                modifier = Modifier.padding(top = 16.dp),
-                            )
+                            is LookupResult.Found -> Column(
+                                Modifier.padding(top = 16.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                result.users.forEach { user ->
+                                    key(user.id) {
+                                        FoundCard(
+                                            user,
+                                            isContact = user.id in state.contactIds,
+                                            typed = Usernames.searchTerm(state.query).orEmpty(),
+                                            onMessage = { viewModel.openDirect(user.id, onOpenChat) },
+                                            onAdd = { viewModel.addContact(user.id) },
+                                        )
+                                    }
+                                }
+                            }
                             LookupResult.NotFound, LookupResult.Failed -> Text(
                                 stringResource(if (result == LookupResult.Failed) R.string.error_network else R.string.result_not_found),
                                 style = MaterialTheme.typography.bodyMedium,
@@ -271,9 +325,10 @@ fun NewChatScreen(viewModel: PeopleViewModel, onBack: () -> Unit, onOpenChat: (S
 }
 
 @Composable
-private fun FoundCard(result: LookupResult.Found, onMessage: () -> Unit, onAdd: () -> Unit, modifier: Modifier = Modifier) {
+private fun FoundCard(user: User, isContact: Boolean, typed: String, onMessage: () -> Unit, onAdd: () -> Unit) {
+    val inContacts = stringResource(R.string.in_contacts)
     Row(
-        modifier
+        Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(24.dp))
             .background(Nook.Ink2)
@@ -281,17 +336,24 @@ private fun FoundCard(result: LookupResult.Found, onMessage: () -> Unit, onAdd: 
             .padding(14.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Avatar(result.user, 52.dp)
+        Avatar(user, 52.dp)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
-            Text(result.user.name, style = MaterialTheme.typography.titleMedium, color = Nook.Bone)
+            Text(user.name, style = MaterialTheme.typography.titleMedium, color = Nook.Bone)
             Text(
-                Usernames.display(result.user.username) + if (result.isContact) " · " + stringResource(R.string.in_contacts) else "",
+                buildAnnotatedString {
+                    val username = Usernames.display(user.username)
+                    append(username)
+                    // The part that was typed stands out, to show why this person is suggested.
+                    val start = if (typed.isEmpty()) -1 else username.indexOf(typed)
+                    if (start >= 0) addStyle(SpanStyle(color = Nook.Bone, fontWeight = FontWeight.Bold), start, start + typed.length)
+                    if (isContact) append(" · $inContacts")
+                },
                 style = MaterialTheme.typography.bodySmall,
-                color = if (result.isContact) Nook.Sea else Nook.Mist,
+                color = if (isContact) Nook.Sea else Nook.Mist,
             )
         }
-        if (!result.isContact) {
+        if (!isContact) {
             IconCircle(NookIcons.Plus, stringResource(R.string.action_add_contact), onAdd, size = 42.dp)
             Spacer(Modifier.width(8.dp))
         }

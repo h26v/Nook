@@ -96,8 +96,9 @@
     <!-- New chat / contacts -->
     <string name="new_chat_title">Start a conversation</string>
     <string name="find_friend">Find by username or phone number</string>
-    <string name="hint_find_friend">Username or number</string>
+    <string name="hint_find_friend">Part of a username, or a number</string>
     <string name="find">Find</string>
+    <string name="error_search_short">Type at least 2 letters, digits or underscores</string>
     <string name="result_not_found">No Nook account matches that.</string>
     <string name="action_message">Message</string>
     <string name="action_add_contact">Add contact</string>
@@ -122,9 +123,14 @@
 
     <!-- Calls -->
     <string name="calls_title">Recent calls</string>
+    <string name="calls_all">All</string>
+    <string name="calls_empty_title">No calls yet</string>
+    <string name="calls_empty_body">Calls you make and receive show up here, including the ones you missed.</string>
+    <string name="calls_empty_filter">No calls here</string>
     <string name="call_incoming">Incoming</string>
     <string name="call_outgoing">Outgoing</string>
     <string name="call_missed">Missed</string>
+    <string name="call_no_answer">No answer</string>
     <string name="calling">Calling</string>
     <string name="call_mute">Mute</string>
     <string name="call_speaker">Speaker</string>

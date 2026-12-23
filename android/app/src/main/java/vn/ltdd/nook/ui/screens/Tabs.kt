@@ -53,20 +53,14 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import vn.ltdd.nook.R
-import vn.ltdd.nook.data.CallDirection
-import vn.ltdd.nook.data.CallLog
-import vn.ltdd.nook.data.Conversation
 import vn.ltdd.nook.data.PhoneNumbers
 import vn.ltdd.nook.data.User
 import vn.ltdd.nook.data.Usernames
-import vn.ltdd.nook.ui.Format
 import vn.ltdd.nook.ui.components.Avatar
 import vn.ltdd.nook.ui.components.ButtonTone
-import vn.ltdd.nook.ui.components.GroupAvatar
 import vn.ltdd.nook.ui.components.IconCircle
 import vn.ltdd.nook.ui.components.LanguageToggle
 import vn.ltdd.nook.ui.components.MeshBackground
@@ -74,12 +68,10 @@ import vn.ltdd.nook.ui.components.NookButton
 import vn.ltdd.nook.ui.components.NookIcons
 import vn.ltdd.nook.ui.components.pressable
 import vn.ltdd.nook.ui.components.scrollReveal
-import vn.ltdd.nook.ui.members
 import vn.ltdd.nook.ui.theme.Nook
-import vn.ltdd.nook.ui.title
 
 @Composable
-private fun TabHeader(title: String, action: (@Composable () -> Unit)? = null) {
+internal fun TabHeader(title: String, action: (@Composable () -> Unit)? = null) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 22.dp).padding(top = 16.dp, bottom = 18.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -108,69 +100,6 @@ fun ContactsTab(contacts: List<User>, onOpenPerson: (User) -> Unit, onAdd: () ->
                 Text(if (u.phone.isEmpty()) Usernames.display(u.username) else PhoneNumbers.formatVn(u.phone), style = MaterialTheme.typography.labelSmall, color = Nook.Mist)
             }
         }
-    }
-}
-
-@Composable
-fun CallsTab(
-    calls: List<CallLog>,
-    conversations: List<Conversation>,
-    users: Map<String, User>,
-    meId: String,
-    onCall: (conversationId: String, video: Boolean) -> Unit,
-    bottomPadding: Dp,
-) {
-    val listState = rememberLazyListState()
-    val byId = conversations.associateBy { it.id }
-    LazyColumn(state = listState, modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = bottomPadding)) {
-        item(key = "h") { TabHeader(stringResource(R.string.calls_title)) }
-        items(calls, key = { it.id }) { call ->
-            val conv = byId[call.conversationId] ?: return@items
-            CallRow(call, conv, users, meId, onCall, Modifier.animateItem().scrollReveal(listState, call.id))
-        }
-    }
-}
-
-@Composable
-private fun CallRow(call: CallLog, conv: Conversation, users: Map<String, User>, meId: String, onCall: (String, Boolean) -> Unit, modifier: Modifier) {
-    val members = conv.members(users, meId)
-    val (icon, label, color) = when (call.direction) {
-        CallDirection.Incoming -> Triple(NookIcons.ArrowDownLeft, R.string.call_incoming, Nook.Sea)
-        CallDirection.Outgoing -> Triple(NookIcons.ArrowUpRight, R.string.call_outgoing, Nook.Mist)
-        CallDirection.Missed -> Triple(NookIcons.ArrowDownLeft, R.string.call_missed, Nook.Danger)
-        CallDirection.Declined -> Triple(NookIcons.ArrowDownLeft, R.string.call_declined, Nook.Mist)
-    }
-    Row(
-        modifier.fillMaxWidth().padding(horizontal = 22.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (conv.isGroup) GroupAvatar(members, 50.dp) else Avatar(members.firstOrNull(), 50.dp)
-        Spacer(Modifier.width(14.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                conv.title(users, meId),
-                style = MaterialTheme.typography.titleMedium,
-                color = if (call.direction == CallDirection.Missed) Nook.Danger else Nook.Bone,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(icon, null, tint = color, modifier = Modifier.size(15.dp))
-                Spacer(Modifier.width(4.dp))
-                val extra = if (call.durationSec > 0) " · ${Format.duration(call.durationSec)}" else ""
-                Text(
-                    "${stringResource(label)} · ${Format.relativeTime(call.at, stringResource(R.string.yesterday))}$extra",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Nook.Mist,
-                )
-            }
-        }
-        IconCircle(
-            if (call.video) NookIcons.Video else NookIcons.Phone,
-            stringResource(if (call.video) R.string.video_call else R.string.voice_call),
-            { onCall(conv.id, call.video) },
-            size = 42.dp,
-        )
     }
 }
 

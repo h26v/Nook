@@ -81,6 +81,7 @@ object ApiMappers {
         video = video,
         at = at,
         durationSec = durationSec,
+        answered = answered,
     )
 
     /** File URLs are absolute per the contract; a relative one is resolved against the server URL. */

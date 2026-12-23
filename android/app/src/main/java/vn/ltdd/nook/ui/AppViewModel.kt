@@ -53,6 +53,10 @@ class AppViewModel(private val repository: ChatRepository, private val calls: Ca
     private val _tab = MutableStateFlow(0)
     val tab: StateFlow<Int> = _tab.asStateFlow()
 
+    /** Which calls the history shows. Kept here so it survives rotation between one and two panes. */
+    private val _callFilter = MutableStateFlow(CallFilter.All)
+    val callFilter: StateFlow<CallFilter> = _callFilter.asStateFlow()
+
     init {
         viewModelScope.launch {
             combine(repository.currentUser, repository.sessionReady) { user, ready -> (user != null) to ready }
@@ -64,6 +68,7 @@ class AppViewModel(private val repository: ChatRepository, private val calls: Ca
                     } else if (!signedIn && ready && root != Screen.Welcome) {
                         _openChatId.value = null
                         _tab.value = 0
+                        _callFilter.value = CallFilter.All
                         _stack.value = listOf(Screen.Welcome)
                     }
                 }
@@ -92,6 +97,10 @@ class AppViewModel(private val repository: ChatRepository, private val calls: Ca
 
     fun selectTab(index: Int) {
         _tab.value = index
+    }
+
+    fun filterCalls(filter: CallFilter) {
+        _callFilter.value = filter
     }
 
     fun openChat(conversationId: String) {

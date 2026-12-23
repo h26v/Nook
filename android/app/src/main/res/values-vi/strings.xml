@@ -92,8 +92,9 @@
     <!-- New chat / contacts -->
     <string name="new_chat_title">Bắt đầu trò chuyện</string>
     <string name="find_friend">Tìm theo tên người dùng hoặc số điện thoại</string>
-    <string name="hint_find_friend">Tên người dùng hoặc số</string>
+    <string name="hint_find_friend">Một phần tên hoặc số</string>
     <string name="find">Tìm</string>
+    <string name="error_search_short">Nhập ít nhất 2 chữ cái, chữ số hoặc dấu gạch dưới</string>
     <string name="result_not_found">Không có tài khoản Nook nào khớp.</string>
     <string name="action_message">Nhắn tin</string>
     <string name="action_add_contact">Thêm liên hệ</string>
@@ -116,9 +117,14 @@
 
     <!-- Calls -->
     <string name="calls_title">Cuộc gọi gần đây</string>
+    <string name="calls_all">Tất cả</string>
+    <string name="calls_empty_title">Chưa có cuộc gọi nào</string>
+    <string name="calls_empty_body">Các cuộc gọi đi, gọi đến và gọi nhỡ của bạn sẽ hiện ở đây.</string>
+    <string name="calls_empty_filter">Không có cuộc gọi nào ở đây</string>
     <string name="call_incoming">Gọi đến</string>
     <string name="call_outgoing">Gọi đi</string>
     <string name="call_missed">Gọi nhỡ</string>
+    <string name="call_no_answer">Không trả lời</string>
     <string name="calling">Đang gọi</string>
     <string name="call_mute">Tắt mic</string>
     <string name="call_speaker">Loa ngoài</string>

@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import vn.ltdd.nook.data.Attachment
 import vn.ltdd.nook.media.AttachmentSource
+import vn.ltdd.nook.data.CallLog
 import vn.ltdd.nook.data.ChatRepository
 import vn.ltdd.nook.data.Conversation
 import vn.ltdd.nook.data.Message
@@ -25,7 +26,46 @@ data class ChatState(
     val messages: List<Message> = emptyList(),
     val users: Map<String, User> = emptyMap(),
     val meId: String = "me",
+    /** Messages and calls of this conversation together, oldest first. */
+    val timeline: List<TimelineItem> = emptyList(),
 )
+
+/** One entry in a chat. */
+sealed interface TimelineItem {
+    val key: String
+    val at: Long
+
+    data class Sent(val message: Message) : TimelineItem {
+        override val key: String get() = message.id
+        override val at: Long get() = message.sentAt
+    }
+
+    data class Called(val call: CallLog) : TimelineItem {
+        override val key: String get() = "call-${call.id}"
+        override val at: Long get() = call.at
+    }
+
+    companion object {
+        /** As many messages as the app loads for a chat; with this many there may be older ones it does not have. */
+        private const val MESSAGE_PAGE = 50
+
+        /**
+         * Puts [calls] between [messages] (oldest first) without changing the order of the messages. Calls from
+         * before the oldest loaded message are left out when the history may be cut off there.
+         */
+        fun merge(messages: List<Message>, calls: List<CallLog>): List<TimelineItem> {
+            val start = if (messages.size >= MESSAGE_PAGE) messages.first().sentAt else Long.MIN_VALUE
+            val waiting = ArrayDeque(calls.filter { it.at >= start }.sortedBy { it.at })
+            return buildList {
+                for (message in messages) {
+                    while (waiting.isNotEmpty() && waiting.first().at < message.sentAt) add(Called(waiting.removeFirst()))
+                    add(Sent(message))
+                }
+                waiting.forEach { add(Called(it)) }
+            }
+        }
+    }
+}
 
 /**
  * @param media reads picked files and records voice notes. Null in unit tests, where attachments are simulated.
@@ -41,8 +81,10 @@ class ChatViewModel(
         repository.messages(conversationId),
         repository.users,
         repository.currentUser,
-    ) { conversations, messages, users, me ->
-        ChatState(conversations.firstOrNull { it.id == conversationId }, messages, users, me?.id ?: "me")
+        repository.calls,
+    ) { conversations, messages, users, me, calls ->
+        val timeline = TimelineItem.merge(messages, calls.filter { it.conversationId == conversationId })
+        ChatState(conversations.firstOrNull { it.id == conversationId }, messages, users, me?.id ?: "me", timeline)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ChatState())
 
     /** Draft text, kept in the ViewModel so it survives rotation. */

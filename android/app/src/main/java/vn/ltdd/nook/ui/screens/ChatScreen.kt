@@ -212,12 +212,12 @@ fun ChatScreen(
     var viewingPhoto by rememberSaveable { mutableStateOf<String?>(null) }
 
     // Reversed list (newest at index 0) keeps the view anchored to the bottom like a real chat app.
-    val reversed = remember(state.messages) { state.messages.asReversed() }
+    val reversed = remember(state.timeline) { state.timeline.asReversed() }
     // Messages already present when the screen opens skip the entrance animation.
     val initialIds = remember(viewModel.conversationId) { mutableStateOf<Set<String>?>(null) }
     if (initialIds.value == null && state.messages.isNotEmpty()) initialIds.value = state.messages.map { it.id }.toSet()
 
-    LaunchedEffect(state.messages.size, conv?.typingUserId) {
+    LaunchedEffect(state.timeline.size, conv?.typingUserId) {
         viewModel.markRead()
         if (listState.firstVisibleItemIndex <= 2) listState.animateScrollToItem(0)
     }
@@ -249,15 +249,24 @@ fun ChatScreen(
                             TypingBubble(state.users[conv.typingUserId], conv.isGroup, Modifier.animateItem())
                         }
                     }
-                    itemsIndexed(reversed, key = { _, m -> m.id }) { i, m ->
-                        val newer = reversed.getOrNull(i - 1)
-                        val older = reversed.getOrNull(i + 1)
+                    itemsIndexed(reversed, key = { _, entry -> entry.key }) { i, entry ->
+                        val startsDay = reversed.getOrNull(i + 1)?.let { !sameDay(it.at, entry.at) } ?: true
+                        if (entry is TimelineItem.Called) {
+                            Column(Modifier.animateItem()) {
+                                if (startsDay) DayDivider(entry.at)
+                                CallEntry(entry.call, onCall, bubbleMax)
+                            }
+                            return@itemsIndexed
+                        }
+                        val m = (entry as TimelineItem.Sent).message
+                        val newer = (reversed.getOrNull(i - 1) as? TimelineItem.Sent)?.message
+                        val older = (reversed.getOrNull(i + 1) as? TimelineItem.Sent)?.message
                         val mine = m.senderId == state.meId
                         val firstOfGroup = older?.senderId != m.senderId || m.sentAt - older.sentAt > 10 * 60_000
                         val lastOfGroup = newer?.senderId != m.senderId || newer.sentAt - m.sentAt > 10 * 60_000
-                        val isLatestMine = mine && reversed.firstOrNull { it.senderId == state.meId }?.id == m.id
+                        val isLatestMine = mine && state.messages.lastOrNull { it.senderId == state.meId }?.id == m.id
                         Column(Modifier.animateItem()) {
-                            if (older == null || !sameDay(older.sentAt, m.sentAt)) DayDivider(m.sentAt)
+                            if (startsDay) DayDivider(m.sentAt)
                             MessageRow(
                                 message = m,
                                 sender = state.users[m.senderId],
@@ -277,7 +286,7 @@ fun ChatScreen(
                             }
                         }
                     }
-                    if (state.messages.isEmpty() && conv != null) {
+                    if (state.timeline.isEmpty() && conv != null) {
                         item(key = "empty") {
                             Text(
                                 stringResource(R.string.chat_empty, conv.title(state.users, state.meId)),

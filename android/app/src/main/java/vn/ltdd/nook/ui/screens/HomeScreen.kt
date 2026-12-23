@@ -170,6 +170,7 @@ private fun TabPane(
     val contactIds by repository.contactIds.collectAsStateWithLifecycle()
     val users by repository.users.collectAsStateWithLifecycle()
     val calls by repository.calls.collectAsStateWithLifecycle()
+    val callFilter by app.callFilter.collectAsStateWithLifecycle()
     val conversations by repository.conversations.collectAsStateWithLifecycle()
     val me by repository.currentUser.collectAsStateWithLifecycle()
 
@@ -199,9 +200,12 @@ private fun TabPane(
             )
             2 -> CallsTab(
                 calls = calls,
+                filter = callFilter,
+                onFilter = app::filterCalls,
                 conversations = conversations,
                 users = users,
                 meId = me?.id ?: "me",
+                onOpenChat = app::openChat,
                 onCall = app::startCall,
                 bottomPadding = bottomPadding,
             )

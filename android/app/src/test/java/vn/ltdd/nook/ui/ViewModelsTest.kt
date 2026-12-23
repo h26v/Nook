@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -19,8 +20,11 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import vn.ltdd.nook.R
+import vn.ltdd.nook.data.CallDirection
+import vn.ltdd.nook.data.CallLog
 import vn.ltdd.nook.data.ChatRepository
 import vn.ltdd.nook.data.FakeChatRepository
+import vn.ltdd.nook.data.Message
 import vn.ltdd.nook.data.MessageBody
 import vn.ltdd.nook.data.ProfileStore
 import vn.ltdd.nook.data.User
@@ -33,6 +37,7 @@ import vn.ltdd.nook.ui.screens.InboxViewModel
 import vn.ltdd.nook.ui.screens.LookupResult
 import vn.ltdd.nook.ui.screens.PeopleViewModel
 import vn.ltdd.nook.ui.screens.SearchText
+import vn.ltdd.nook.ui.screens.TimelineItem
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ViewModelsTest {
@@ -145,30 +150,88 @@ class ViewModelsTest {
         vm.onQuery("0888 999 000")
         vm.lookup()
         val found = vm.state.value.lookup as LookupResult.Found
-        assertEquals("u8", found.user.id)
-        assertFalse(found.isContact)
+        assertEquals(listOf("u8"), found.users.map { it.id })
+        assertFalse("u8" in vm.state.value.contactIds)
         vm.addContact("u8")
-        assertTrue((vm.state.value.lookup as LookupResult.Found).isContact)
+        assertTrue("u8" in vm.state.value.contactIds)
     }
 
     @Test
-    fun `friend lookup by username`() = runTest(dispatcher) {
+    fun `find by username searches at once, with any part of it`() = runTest(dispatcher) {
         val repository = repo(backgroundScope)
         repository.signIn("0901234567", "123456")
         val vm = PeopleViewModel(repository)
         backgroundScope.launch { vm.state.collect {} }
 
-        vm.onQuery("hồ")
+        vm.onQuery("h")
         vm.lookup()
-        assertEquals(LookupResult.InvalidUsername, vm.state.value.lookup)
+        assertEquals(LookupResult.InvalidQuery, vm.state.value.lookup)
         vm.onQuery("nobody_here")
         vm.lookup()
         assertEquals(LookupResult.NotFound, vm.state.value.lookup)
-        vm.onQuery(" @HoNgocTram")
+        vm.onQuery(" @NgocTram")
         vm.lookup()
-        assertEquals("u8", (vm.state.value.lookup as LookupResult.Found).user.id)
+        assertEquals(listOf("u8"), (vm.state.value.lookup as LookupResult.Found).users.map { it.id })
         vm.addContact("u8")
         assertTrue(vm.state.value.contacts.any { it.id == "u8" })
+    }
+
+    @Test
+    fun `typing part of a username suggests people after a short pause`() = runTest(dispatcher) {
+        val repository = repo(backgroundScope)
+        repository.signIn("0901234567", "123456")
+        val vm = PeopleViewModel(repository)
+        backgroundScope.launch { vm.state.collect {} }
+        fun suggested() = (vm.state.value.lookup as? LookupResult.Found)?.users?.map { it.id }
+
+        vm.onQuery("t")
+        assertEquals(LookupResult.Idle, vm.state.value.lookup)
+        vm.onQuery("ngọc tr")
+        assertEquals(LookupResult.Searching, vm.state.value.lookup)
+        advanceTimeBy(301)
+        assertEquals(listOf("u8"), suggested())
+        // Still matching: stays while the next answer is on its way.
+        vm.onQuery("ngoctram")
+        assertEquals(listOf("u8"), suggested())
+        // Not matching any more: gone at once, and the answer to the older text never comes back.
+        vm.onQuery("ngoctramxyz")
+        assertEquals(LookupResult.Searching, vm.state.value.lookup)
+        advanceTimeBy(301)
+        assertEquals(LookupResult.NotFound, vm.state.value.lookup)
+        // Phone numbers wait for the button.
+        vm.onQuery("0888999000")
+        advanceTimeBy(301)
+        assertEquals(LookupResult.Idle, vm.state.value.lookup)
+    }
+
+    @Test
+    fun `call filters split the history`() {
+        fun call(direction: CallDirection) = CallLog(direction.name, "c1", direction, video = false, at = 1, durationSec = 0)
+        val calls = CallDirection.entries.map(::call)
+        fun shown(filter: CallFilter) = calls.filter(filter::accepts).map { it.direction }
+        assertEquals(CallDirection.entries.toList(), shown(CallFilter.All))
+        assertEquals(listOf(CallDirection.Missed), shown(CallFilter.Missed))
+        assertEquals(listOf(CallDirection.Incoming, CallDirection.Declined), shown(CallFilter.Incoming))
+        assertEquals(listOf(CallDirection.Outgoing), shown(CallFilter.Outgoing))
+    }
+
+    @Test
+    fun `calls sit between the messages of their chat`() = runTest(dispatcher) {
+        fun message(at: Long) = Message("m$at", "c1", "u1", MessageBody.Text("x"), at)
+        fun call(at: Long) = CallLog("k$at", "c1", CallDirection.Incoming, video = false, at = at, durationSec = 1)
+        fun merged(messages: List<Message>, calls: List<CallLog>) = TimelineItem.merge(messages, calls).map { it.at }
+        assertEquals(listOf(1L, 2L, 3L, 5L), merged(listOf(message(2), message(5)), listOf(call(3), call(1))))
+        assertEquals(listOf(4L), merged(emptyList(), listOf(call(4))))
+        // The app loads the last 50 messages, so a call older than those has nothing around it.
+        assertEquals(100L, merged((100L..149L).map(::message), listOf(call(7), call(120))).first())
+
+        val repository = repo(backgroundScope)
+        repository.signIn("0901234567", "123456")
+        val vm = ChatViewModel(repository, "c1")
+        backgroundScope.launch { vm.state.collect {} }
+        val calls = vm.state.value.timeline.filterIsInstance<TimelineItem.Called>().map { it.call.id }
+        assertEquals(listOf("k6", "k1"), calls)
+        assertEquals(vm.state.value.messages, vm.state.value.timeline.filterIsInstance<TimelineItem.Sent>().map { it.message })
     }
 
     @Test

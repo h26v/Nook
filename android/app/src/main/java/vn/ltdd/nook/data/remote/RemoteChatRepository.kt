@@ -16,6 +16,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -237,6 +238,7 @@ class RemoteChatRepository(
         socket.stop()
         withContext(Dispatchers.IO) { tokens.save(null) }
         activeJoin = null
+        callsReload?.cancel()
         _currentUser.value = null
         _synced.value = false
         _users.value = emptyMap()
@@ -451,16 +453,20 @@ class RemoteChatRepository(
 
     // ---------------------------------------------------------------- people and conversations
 
-    override suspend fun findByPhone(e164: String): User? = lookup { api.lookup(phone = e164) }
-
-    override suspend fun findByUsername(username: String): User? = lookup { api.lookup(username = username) }
-
-    private suspend fun lookup(call: suspend () -> UserDto): User? = try {
-        val dto = call()
+    override suspend fun findByPhone(e164: String): User? = try {
+        val dto = api.lookup(phone = e164)
         putUsers(listOf(dto))
         dto.toModel().takeIf { it.id != meId }
     } catch (e: HttpException) {
         if (e.code() == 404) null else throw IOException("lookup failed: ${e.code()}", e)
+    }
+
+    override suspend fun searchUsers(term: String): List<User> = try {
+        val found = api.searchUsers(term)
+        putUsers(found)
+        found.map { it.toModel() }.filter { it.id != meId }
+    } catch (e: HttpException) {
+        throw IOException("search failed: ${e.code()}", e)
     }
 
     override fun addContact(userId: String) {
@@ -531,11 +537,17 @@ class RemoteChatRepository(
         "network"
     }
 
-    override fun logCall(conversationId: String, video: Boolean, durationSec: Int) {
-        // The server records calls from signaling; give it a moment, then reload the history.
-        scope.launch {
-            delay(600)
-            runCatching { api.calls() }.onSuccess { list -> _calls.value = list.map { it.toModel() } }
+    override fun logCall(conversationId: String, video: Boolean, durationSec: Int) = reloadCalls()
+
+    /**
+     * The server records calls from signaling: give it a moment, then load the history again. The end of one
+     * call is usually noticed twice (the call screen closing and the "call.end" frame), so only the last counts.
+     */
+    private fun reloadCalls() {
+        callsReload?.cancel()
+        callsReload = scope.launch {
+            delay(CALLS_RELOAD_DELAY_MS)
+            runCatching { api.calls() }.onSuccess { list -> if (isActive) _calls.value = list.map { it.toModel() } }
         }
     }
 
@@ -573,6 +585,8 @@ class RemoteChatRepository(
 
     /** The group call we are in, so it can be joined again when the socket comes back. `rejoin` once the server let us in. */
     private var activeJoin: CallJoinEvent? = null
+
+    private var callsReload: Job? = null
 
     /** The media connections outlive a short network loss, but the server drops us from the call after a while. */
     internal fun rejoinGroupCall() {
@@ -623,6 +637,8 @@ class RemoteChatRepository(
             "call.end" -> decode(CallEndEvent.serializer()).let {
                 if (activeJoin?.callId == it.callId) activeJoin = null
                 _callSignals.emit(CallSignal.End(it.callId, it.reason))
+                // Also when this phone never showed the call, e.g. it was missed or answered elsewhere.
+                reloadCalls()
             }
             "call.ring" -> decode(CallRingEvent.serializer()).let {
                 _callSignals.emit(CallSignal.Ring(it.callId, it.conversationId, it.video, it.fromUserId))
@@ -675,5 +691,6 @@ class RemoteChatRepository(
         const val TYPING_THROTTLE_MS = 3_000L
         const val TYPING_VISIBLE_MS = 4_000L
         const val ICE_SERVERS_TIMEOUT_MS = 5_000L
+        const val CALLS_RELOAD_DELAY_MS = 600L
     }
 }

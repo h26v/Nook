@@ -66,7 +66,7 @@ sealed interface MessageBodyDto {
 }
 
 @Serializable
-data class CallLogDto(val id: String, val conversationId: String, val direction: String, val video: Boolean, val at: Long, val durationSec: Int)
+data class CallLogDto(val id: String, val conversationId: String, val direction: String, val video: Boolean, val at: Long, val durationSec: Int, val answered: Boolean = true)
 
 @Serializable data class SignUpRequest(val name: String, val phone: String, val password: String, val username: String? = null)
 @Serializable data class SignInRequest(val phone: String, val password: String)

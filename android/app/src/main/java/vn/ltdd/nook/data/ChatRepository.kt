@@ -82,12 +82,11 @@ interface ChatRepository {
     suspend fun findByPhone(e164: String): User?
 
     /**
-     * Finds an account by username (already normalized with [Usernames.normalize]). The phone number is only
-     * included when the current user already knows it.
-     * @return null if nobody has that username.
+     * Suggests people whose username contains [term] (cleaned with [Usernames.searchTerm]), best match first,
+     * without the current user. A phone number is only included when the current user already knows it.
      * @throws java.io.IOException if the server cannot be reached.
      */
-    suspend fun findByUsername(username: String): User?
+    suspend fun searchUsers(term: String): List<User>
 
     /** Adds someone to the current user's own contacts. One-way, like a phone book: nothing to accept. */
     fun addContact(userId: String)

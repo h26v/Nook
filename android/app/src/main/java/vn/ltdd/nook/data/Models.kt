@@ -104,4 +104,8 @@ data class CallLog(
     val video: Boolean,
     val at: Long,
     val durationSec: Int,
-)
+    /** Whether anyone picked up. Tells a call nobody answered from a very short one. */
+    val answered: Boolean = true,
+) {
+    val unansweredByOthers: Boolean get() = direction == CallDirection.Outgoing && !answered
+}
